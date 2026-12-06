@@ -341,6 +341,7 @@ test('review run: on GHES with copilot_ghes off, the instance\'s workflow token 
   assert.equal(calls.length, 0);
   assert.match(r.stdout, /set copilot_ghes: on, or pass a github\.com copilot_token/);
   assert.equal(runWithConfig('run-ghes-pat', 'ok', { COPILOT_S2S: 'false', GITHUB_SERVER_URL: 'https://git.cgifederal.example' }).r.status, 0, 'a github.com PAT is fine');
+  assert.equal(runWithConfig('run-ghe-com', 'ok', { COPILOT_S2S: 'true', GITHUB_SERVER_URL: 'https://cgi.ghe.com' }).r.status, 0, 'GHE.com (data residency) is GitHub\'s cloud');
 });
 
 test('review run: COPILOT_GHES_HOST is honoured locally but ignored in Actions', () => {

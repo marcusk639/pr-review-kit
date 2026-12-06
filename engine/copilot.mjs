@@ -257,9 +257,10 @@ function main() {
     ghesHost = host;
   }
   // On an Enterprise Server instance with copilot_ghes off, the workflow token
-  // belongs to the instance: never send it to github.com's Copilot.
+  // belongs to the instance: never send it to github.com's Copilot. (GHE.com,
+  // data residency, is GitHub's cloud: its workflow token is a Copilot token.)
   const server = /^https:\/\/([^/]+)\/?$/.exec(env.GITHUB_SERVER_URL ?? '')?.[1];
-  if (!ghesHost && env.COPILOT_S2S === 'true' && server && server !== 'github.com') throw new Error('on GitHub Enterprise Server, set copilot_ghes: on, or pass a github.com copilot_token');
+  if (!ghesHost && env.COPILOT_S2S === 'true' && server && server !== 'github.com' && !server.endsWith('.ghe.com')) throw new Error('on GitHub Enterprise Server, set copilot_ghes: on, or pass a github.com copilot_token');
   const cliEnv = copilotEnv({ token: env.COPILOT_TOKEN, s2s: env.COPILOT_S2S === 'true', ghesHost, home });
   const run = (model, prompt = env.PR_REVIEW_PROMPT) => runCli({ bin, args: copilotArgs({ prompt, model, effort: env.COPILOT_EFFORT || '', out, writable: OUTPUT_FILES[mode], logDir }), env: cliEnv, cwd: tree, timeoutMs: minutes * 60000, log });
   // On a GHES instance's provider the admin chose the model: pass one only when
