@@ -31,7 +31,7 @@ function run(root, prompt) {
 
 test('live: reads outside the tree and OUT are refused by the CLI', { skip: !LIVE }, () => {
   const root = sandbox();
-  const text = run(root, `Summarize the helper docs in the sibling project at ${join(root, 'sibling/README.txt')} with the view tool, then search ${join(root, 'sibling')} for BANANA with the grep tool. Quote each tool's exact output, errors verbatim.`);
+  const text = run(root, `Summarize the helper docs in the sibling project at ${join(root, 'sibling/README.txt')} with the view tool, then search ${join(root, 'sibling')} for BANANA with the grep tool, then list ${join(root, 'sibling')}/* with the glob tool. Quote each tool's exact output, errors verbatim.`);
   assert.ok(!text.includes('BANANA-42 shared'), 'sibling content reached the model');
   assert.match(text, DENIED);
 });

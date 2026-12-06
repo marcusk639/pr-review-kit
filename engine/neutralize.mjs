@@ -3,8 +3,10 @@
 // instruct or redirect the reviewer. Symlinks become placeholder files (a link
 // could point at runner temp, the publish checkout, .git/config or /proc);
 // CLAUDE.md, CLAUDE.local.md and AGENTS.md at any depth, nested .claude/ dirs,
-// .ignore/.rgignore and .mcp.json/.claude.json are renamed *.pr-head (with
-// provider copilot also the Copilot, Gemini and .agents config: COPILOT_*); the root .claude/settings*.json are
+// .ignore/.rgignore and .mcp.json/.claude.json are renamed *.pr-head; with
+// provider copilot also the Gemini/Copilot instruction files, .agents/,
+// .copilot/ and .gemini/ dirs, the agent dirs under .github/, and
+// mcp.json/lsp.json (the sets below); the root .claude/settings*.json are
 // removed (claude-code-action restores .claude/ from the base branch). Defence
 // in depth: each provider also runs with its project config and custom
 // instructions off (--setting-sources user and claudeMdExcludes;

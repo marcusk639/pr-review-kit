@@ -15,7 +15,9 @@
 // and every write not allowed here. The shell, web, MCP, memory, skill and
 // subagent tools are not available at all, custom instructions are not loaded,
 // and the CLI starts with an empty COPILOT_HOME and a minimal environment (PATH,
-// HOME, the Copilot token): no runner, Actions or GitHub write token.
+// HOME, the Copilot token; copilotEnv): no runner or OIDC token. With a PAT the
+// CLI holds no repository-write credential; with the workflow token (empty
+// copilot_token) it holds github.token with the job's permissions.
 //
 // Writes the run's log to <work>/execution.log (the action's execution_file) and
 // exits non-zero when the CLI fails or times out; the action step is
@@ -95,8 +97,10 @@ function walkFiles(root, dir) {
   let names;
   try {
     names = readdirSync(join(root, dir));
-  } catch {
-    return out;
+  } catch (err) {
+    // Absent is empty; any other failure stops the run rather than drop files quietly.
+    if (err?.code === 'ENOENT') return out;
+    throw err;
   }
   for (const name of names) {
     const rel = `${dir}/${name}`;
@@ -110,11 +114,7 @@ function walkFiles(root, dir) {
 // The trust checkout's tracked .pr-review/ paths; the local CLI's base is a
 // plain copy of .pr-review/ (no .git), so its regular files are listed instead.
 function projectPaths(base) {
-  try {
-    return git(['ls-files', '-z', '--', PROJECT_SUBDIR], base).split('\0');
-  } catch {
-    return walkFiles(base, PROJECT_SUBDIR);
-  }
+  return existsSync(join(base, '.git')) ? git(['ls-files', '-z', '--', PROJECT_SUBDIR], base).split('\0') : walkFiles(base, PROJECT_SUBDIR);
 }
 
 const freshDir = (dir) => {
@@ -199,6 +199,7 @@ function runCli({ bin, args, env, cwd, timeoutMs, log }) {
   const r = spawnSync(bin, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   appendFileSync(log, `${r.stdout ?? ''}${r.stderr ?? ''}`);
   if (r.error?.code === 'ETIMEDOUT') appendFileSync(log, `\npr-review: copilot timed out after ${Math.round(timeoutMs / 60000)} minute(s)\n`);
+  else if (r.error?.code === 'ENOENT') appendFileSync(log, `\npr-review: Copilot CLI not found at ${bin} (see the Install Copilot CLI step)\n`);
   else if (r.error) appendFileSync(log, `\npr-review: copilot did not start (${r.error.code ?? 'error'})\n`);
   // Only the CLI's own stderr decides a retry: stdout carries model text.
   return { ok: !r.error && r.status === 0, stderr: r.stderr ?? '' };
@@ -241,18 +242,26 @@ function main() {
     counts = buildDistillTree({ workspace, dest: tree, config: project.config });
   }
   process.stdout.write(`copilot: tree ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}\n`);
+  if (counts.project === 0) process.stdout.write('::warning::pr-review copilot: the tree holds no .pr-review/ knowledge files\n');
 
   const minutes = Number(env.COPILOT_TIMEOUT_MINUTES) > 0 ? Number(env.COPILOT_TIMEOUT_MINUTES) : DEFAULT_TIMEOUT_MINUTES;
+  process.stdout.write(`copilot: time limit ${minutes} minute(s)\n`);
   const bin = env.COPILOT_BIN || 'copilot';
-  // copilot_ghes: on (the action) takes the instance from the runner's GITHUB_SERVER_URL.
-  let ghesHost = env.COPILOT_GHES_HOST || '';
+  // copilot_ghes: on (the action) takes the instance from the runner's
+  // GITHUB_SERVER_URL; COPILOT_GHES_HOST is for local runs only, so no job
+  // environment can change where the token goes.
+  let ghesHost = env.GITHUB_ACTIONS === 'true' ? '' : env.COPILOT_GHES_HOST || '';
   if (env.COPILOT_GHES === 'on') {
     const host = /^https:\/\/([^/]+)\/?$/.exec(env.GITHUB_SERVER_URL ?? '')?.[1] ?? '';
     if (!host || host === 'github.com') throw new Error('copilot_ghes is on, but this run is not on a GitHub Enterprise Server instance (GITHUB_SERVER_URL)');
     ghesHost = host;
   }
+  // On an Enterprise Server instance with copilot_ghes off, the workflow token
+  // belongs to the instance: never send it to github.com's Copilot.
+  const server = /^https:\/\/([^/]+)\/?$/.exec(env.GITHUB_SERVER_URL ?? '')?.[1];
+  if (!ghesHost && env.COPILOT_S2S === 'true' && server && server !== 'github.com') throw new Error('on GitHub Enterprise Server, set copilot_ghes: on, or pass a github.com copilot_token');
   const cliEnv = copilotEnv({ token: env.COPILOT_TOKEN, s2s: env.COPILOT_S2S === 'true', ghesHost, home });
-  const run = (model) => runCli({ bin, args: copilotArgs({ prompt: env.PR_REVIEW_PROMPT, model, effort: env.COPILOT_EFFORT || '', out, writable: OUTPUT_FILES[mode], logDir }), env: cliEnv, cwd: tree, timeoutMs: minutes * 60000, log });
+  const run = (model, prompt = env.PR_REVIEW_PROMPT) => runCli({ bin, args: copilotArgs({ prompt, model, effort: env.COPILOT_EFFORT || '', out, writable: OUTPUT_FILES[mode], logDir }), env: cliEnv, cwd: tree, timeoutMs: minutes * 60000, log });
   // On a GHES instance's provider the admin chose the model: pass one only when
   // the workflow names it, and there is no cloud "auto" to fall back to.
   const model = env.COPILOT_MODEL || (ghesHost ? '' : DEFAULT_MODEL);
@@ -263,7 +272,10 @@ function main() {
   if (!r.ok && !ghesHost && model !== 'auto' && UNAVAILABLE_MODEL_RE.test(r.stderr)) {
     process.stdout.write(`::warning::pr-review: Copilot model ${model} is not available to this token; retrying with auto\n`);
     appendFileSync(log, `\npr-review: model ${model} not available; retrying with auto\n`);
-    r = run('auto');
+    // Nothing the first attempt wrote may pass for the retry's output.
+    for (const f of OUTPUT_FILES[mode]) rmSync(join(out, f), { force: true });
+    const note = mode === 'review' ? `\nThe configured model (${model}) was not available, so Copilot chose one: say "reviewed with Copilot auto; ${model} unavailable" under ## Not reviewed / limits.` : '';
+    r = run('auto', `${env.PR_REVIEW_PROMPT}${note}`);
   }
   if (!r.ok) process.exitCode = 1;
 }

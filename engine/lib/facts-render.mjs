@@ -73,7 +73,7 @@ function projectSection(project) {
     `Inline comments: ${c.inline.severities.join(', ')} findings only; at most ${c.inline.max} per run.`,
     suggestionsLine(c.inline.suggestions, c),
     ...(project.dir && existsSync(join(project.dir, 'serena', 'project.yml')) ? [`Code navigation (only when Serena runs): not indexed are directories named ${c.serena.exclude.join(', ')}, withheld paths, and the ignored_paths in .pr-review/serena/project.yml.`] : []),
-    `Shell: ${c.model.ghRead ? '`gh pr view` and `gh pr diff` for this PR' : 'none'}. Reply command: ${c.model.reply ? `\`node ${REPLY_CMD}\`` : 'off'}.`,
+    `Shell: ${c.model.ghRead ? '`gh pr view` and `gh pr diff` for this PR' : 'none'}. Reply command: ${c.model.reply ? `\`node ${REPLY_CMD}\`` : 'off'}.${project.modelToolsWithheld ? ' (The project turns on gh read or the reply command, which the Copilot runner does not offer.)' : ''}`,
     ...(c.withheld.length ? [`Withheld paths (denied to you, stubbed in the diff): ${c.withheld.join(', ')}`] : []),
     ...(demoted.length ? [`Demoted classes (low precision; report only at high confidence, no inline comment): ${demoted.join(', ')}`] : []),
     '',

@@ -38,6 +38,9 @@ jobs:
         uses: KIT_OWNER/pr-review-kit/actions/learn@KIT_SHA
         with:
           provider: copilot
+          # Under the job's timeout-minutes, so a slow model still leaves time
+          # for deterministic distillation, the upload and the propose job.
+          timeout_minutes: 10
           copilot_ghes: ${{ vars.PR_REVIEW_COPILOT_GHES }}
           model: ${{ vars.PR_REVIEW_COPILOT_MODEL }}
           npm_registry: ${{ vars.PR_REVIEW_NPM_REGISTRY }}

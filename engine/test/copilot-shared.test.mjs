@@ -129,13 +129,13 @@ test('kit pin with provider copilot: the pinned commit must carry the Copilot sa
   g('commit', '-qm', 'kit');
   const good = g('rev-parse', 'HEAD');
   assert.deepEqual(checkKitPin(good, kit, { provider: 'copilot' }), []);
-  writeFileSync(join(kit, 'engine/copilot.mjs'), readFileSync(join(kit, 'engine/copilot.mjs'), 'utf8').replace("'--no-custom-instructions',", ''));
+  writeFileSync(join(kit, 'engine/copilot.mjs'), readFileSync(join(kit, 'engine/copilot.mjs'), 'utf8').replace("'--no-custom-instructions',", '').replace("'--disable-builtin-mcps',", '').replace('`--available-tools=${MODEL_TOOLS.join', '`--tools=${MODEL_TOOLS.join'));
+  writeFileSync(join(kit, 'actions/review/action.yml'), readFileSync(join(kit, 'actions/review/action.yml'), 'utf8').replace('- name: Review (Copilot)', '- name: Review via Copilot'));
   rmSync(join(kit, 'engine/copilot-cli/package-lock.json'));
   g('commit', '-qam', 'weak');
   const weak = g('rev-parse', 'HEAD');
   const errors = checkKitPin(weak, kit, { provider: 'copilot' }).join('\n');
-  assert.match(errors, /--no-custom-instructions/);
-  assert.match(errors, /pinned by a lockfile/);
+  for (const re of [/--no-custom-instructions/, /--disable-builtin-mcps/, /--available-tools allowlist/, /no Copilot provider/, /pinned by a lockfile/]) assert.match(errors, re);
   assert.deepEqual(checkKitPin(weak, kit), [], 'claude consumers do not need the Copilot pieces');
   assert.match(checkKitPin(weak, kit, { provider: 'either' }).join('\n'), /--no-custom-instructions/, 'a variable-chosen provider needs both sandboxes');
 });
@@ -172,4 +172,75 @@ test('the dual-provider example: one workflow, the provider from a variable, bot
   assert.deepEqual(r.errors, []);
   assert.equal(r.provider, 'either');
   assert.match(text, /provider: \$\{\{ vars\.PR_REVIEW_PROVIDER \|\| 'claude' \}\}/);
+});
+
+test('GHES URLs: unset means github.com; set but unusable is an error, never a silent github.com fallback', async () => {
+  const { apiBase, nextPath } = await import('../lib/gh.mjs');
+  const { externalsBase } = await import('../externals.mjs');
+  assert.equal(apiBase({}), 'https://api.github.com');
+  assert.equal(apiBase({ GITHUB_API_URL: 'https://ghe.example/api/v3/' }), 'https://ghe.example/api/v3');
+  for (const bad of ['http://ghe.example/api/v3', 'https://u@evil.example', 'ghe.example', 'https://ghe.example/api v3']) assert.throws(() => apiBase({ GITHUB_API_URL: bad }), bad);
+  const saved = process.env.GITHUB_API_URL;
+  process.env.GITHUB_API_URL = 'https://ghe.example/api/v3';
+  try {
+    assert.equal(nextPath('<https://ghe.example/api/v3/repos/a/b/pulls?page=2>; rel="next"'), '/repos/a/b/pulls?page=2');
+    assert.equal(nextPath('<https://api.github.com/repos/a/b/pulls?page=2>; rel="next"'), null, 'never follow a link to another host');
+    assert.equal(nextPath('<https://ghe.example.evil/api/v3/x>; rel="next"'), null);
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_API_URL;
+    else process.env.GITHUB_API_URL = saved;
+  }
+  assert.equal(externalsBase({}), 'https://github.com/');
+  assert.equal(externalsBase({ GITHUB_SERVER_URL: 'https://ghe.example' }), 'https://ghe.example/');
+  assert.equal(externalsBase({ GITHUB_SERVER_URL: 'https://ghe.example:8443/' }), 'https://ghe.example:8443/');
+  for (const bad of ['http://ghe.example', 'https://ghe.example/sub', 'https://u@ghe.example']) assert.throws(() => externalsBase({ GITHUB_SERVER_URL: bad }), bad);
+});
+
+test('kitOwner: an owner name or the default; anything a RegExp could misread is rejected', async () => {
+  const { normalizeConfig, DEFAULTS } = await import('../lib/config.mjs');
+  const base = JSON.parse(readFileSync(join(KIT, 'examples/consumer/.pr-review/config.json'), 'utf8'));
+  assert.equal(normalizeConfig(base).config.kitOwner, DEFAULTS.kitOwner);
+  assert.equal(normalizeConfig({ ...base, kitOwner: 'cgi-federal' }).config.kitOwner, 'cgi-federal');
+  for (const bad of ['.*', 'a|b', '-x', 'x'.repeat(40), 'a/b', '']) {
+    const r = normalizeConfig({ ...base, kitOwner: bad });
+    assert.equal(r.config.kitOwner, DEFAULTS.kitOwner, bad);
+    assert.ok(r.errors.some((e) => /kitOwner/.test(e)), bad);
+  }
+});
+
+test('the workflow-edit state is a Claude-only signal', async () => {
+  const { tracksWorkflowEdit } = await import('../facts.mjs');
+  assert.equal(tracksWorkflowEdit('copilot'), false);
+  assert.equal(tracksWorkflowEdit('claude'), true);
+  assert.equal(tracksWorkflowEdit(undefined), true);
+});
+
+test('neutralize.mjs as a step reads the provider from PR_REVIEW_PROVIDER', () => {
+  const root = join(tmp, 'n-cli');
+  put(root, { '.github/agents/a.agent.md': 'x', 'GEMINI.md': 'x', 'CLAUDE.md': 'x' });
+  const run = (env) => execFileSync(process.execPath, [join(KIT, 'engine/neutralize.mjs'), root], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  run({});
+  assert.ok(existsSync(join(root, 'CLAUDE.md.pr-head')) && existsSync(join(root, '.github/agents')), 'claude: only the shared set');
+  run({ PR_REVIEW_PROVIDER: 'copilot' });
+  assert.ok(existsSync(join(root, '.github/agents.pr-head')) && existsSync(join(root, 'GEMINI.md.pr-head')));
+});
+
+test('learning workflow on Copilot: copilot-requests: write is its one allowed write; a copilot learn step needs a token or that permission', async () => {
+  const { validateLearnWorkflow } = await import('../learn/validate-learn.mjs');
+  const root = join(tmp, 'learn-v');
+  const learn = readFileSync(join(KIT, 'examples/copilot/.github/workflows/pr-review-learn.yml'), 'utf8').replaceAll('KIT_SHA', SHA);
+  const review = copilotWf();
+  const check = (text) => {
+    put(root, { '.github/workflows/pr-review-learn.yml': text, '.github/workflows/pr-review.yml': review });
+    const errors = [];
+    validateLearnWorkflow(root, { config: { learnWorkflowPath: '.github/workflows/pr-review-learn.yml', workflowPath: '.github/workflows/pr-review.yml' } }, { errors });
+    return errors.join('\n');
+  };
+  assert.equal(check(learn), '');
+  const viaPermission = learn.replace(/\n\s+copilot_token: .*/, '').replace('      issues: read\n', '      issues: read\n      copilot-requests: write\n');
+  assert.equal(check(viaPermission), '');
+  assert.match(check(learn.replace(/\n\s+copilot_token: .*/, '')), /provider copilot needs copilot_token on the learn step/);
+  assert.match(check(viaPermission.replace('copilot-requests: write', 'contents: write')), /must not have write permissions/);
+  const claudeLearn = readFileSync(join(KIT, 'examples/consumer/.github/workflows/pr-review-learn.yml'), 'utf8').replaceAll('KIT_SHA', SHA);
+  assert.match(check(claudeLearn.replace('      issues: read\n', '      issues: read\n      copilot-requests: write\n')), /must not have write permissions/, 'claude learn jobs get no copilot exemption');
 });

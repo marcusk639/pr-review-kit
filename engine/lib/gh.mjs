@@ -1,10 +1,13 @@
 import { SUMMARY_MARKER } from './markers.mjs';
 
-// GitHub Enterprise Server runners set GITHUB_API_URL (https://<host>/api/v3);
-// anything that is not an https URL falls back to github.com.
+// GitHub Enterprise Server runners set GITHUB_API_URL (https://<host>/api/v3).
+// Unset means github.com; set but not a plain https URL is an error, never a
+// silent github.com fallback (the instance's token would go to github.com).
 export function apiBase(env = process.env) {
-  const url = String(env.GITHUB_API_URL ?? '').replace(/\/+$/, '');
-  return /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~/-]*)?$/.test(url) ? url : 'https://api.github.com';
+  if (env.GITHUB_API_URL == null || env.GITHUB_API_URL === '') return 'https://api.github.com';
+  const url = String(env.GITHUB_API_URL).replace(/\/+$/, '');
+  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~/-]*)?$/.test(url)) throw new Error('GITHUB_API_URL is not a plain https URL');
+  return url;
 }
 const BOT_LOGIN = 'github-actions[bot]';
 
@@ -21,7 +24,7 @@ export async function ghRequest(method, path, body, token = process.env.GH_TOKEN
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) {
-    const err = new Error(`GitHub API ${method} ${path} failed: ${res.status}`);
+    const err = new Error(`GitHub API ${method} ${new URL(apiBase()).host}${path} failed: ${res.status}`);
     err.status = res.status;
     throw err;
   }

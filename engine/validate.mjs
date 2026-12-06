@@ -57,6 +57,8 @@ function checkReviewWorkflow(root, project, errors, warnings, kitDir) {
   const r = checkWorkflow(wf, { kind: 'review', securityChannel: project.config.securityChannel, kitOwner: project.config.kitOwner });
   errors.push(...r.errors);
   warnings.push(...r.warnings);
+  const { ghRead, reply } = project.config.model;
+  if ((r.provider === 'copilot' || r.provider === 'either') && (ghRead || reply)) warnings.push('config.model turns on gh read or the reply command, which the Copilot provider does not offer (they stay on for Claude)');
   const serenaDir = join(root, PROJECT_SUBDIR, 'serena');
   const serenaInput = r.steps.some((s) => /pr-review-kit\/actions\/review@/.test(s) && /^\s+serena:/m.test(s));
   if (existsSync(serenaDir)) errors.push(...checkSerenaConfig(serenaDir));
@@ -77,6 +79,6 @@ export function validateRepo(root, { workflow, kitDir = KIT_ROOT } = {}) {
   if (workflow) project.config.workflowPath = workflow;
   checkKnowledge(root, project, errors, warnings);
   checkReviewWorkflow(root, project, errors, warnings, kitDir);
-  validateLearnWorkflow(root, project, { errors, warnings });
+  validateLearnWorkflow(root, project, { errors, warnings, kitDir });
   return { errors, warnings };
 }

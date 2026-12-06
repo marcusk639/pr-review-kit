@@ -102,8 +102,9 @@ function checkSecrets(text, steps, errors, warnings, kitAction) {
 
 // The model provider a kit step names: a literal claude or copilot (default
 // claude), or "either" for a single ${{ }} expression (a repository or
-// organization variable picks it per run): validate then requires both tokens
-// and both sandboxes in the pinned kit. Anything else is null (an error).
+// organization variable picks it per run): validate then requires the Claude
+// token, the Copilot token (or copilot-requests: write), and both sandboxes in
+// the pinned kit. Anything else is null (an error).
 export function providerOf(step) {
   if (!step) return 'claude';
   const m = /^\s*provider:\s*(.*?)\s*$/m.exec(step);

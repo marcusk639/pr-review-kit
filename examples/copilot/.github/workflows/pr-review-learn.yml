@@ -37,6 +37,9 @@ jobs:
         uses: marcusk639/pr-review-kit/actions/learn@KIT_SHA
         with:
           provider: copilot
+          # Under the job's timeout-minutes, so a slow model still leaves time
+          # for deterministic distillation, the upload and the propose job.
+          timeout_minutes: 10
           copilot_token: ${{ secrets.COPILOT_TOKEN }}
 
   # Model-free; the only job with a write token.

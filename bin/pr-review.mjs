@@ -104,6 +104,8 @@ async function local(o) {
     ...process.env, OUT: out, STATE_FILE: join(tmp, 'snapshot', 'state.json'), GITHUB_OUTPUT: ghOut,
     BASE_SHA: base, HEAD_SHA: head, PR: o.pr ?? '0', REPO: 'local/local', PR_TITLE: o.title ?? git(['log', '-1', '--format=%s', head], cwd),
     PR_REVIEW_BASE: baseDir, PR_REVIEW_PUBLISH: baseDir, PR_REVIEW_OFFLINE: '1', GITHUB_STEP_SUMMARY: '',
+    // As CI: facts and externals behave as for the provider being replayed.
+    ...(o.provider ? { PR_REVIEW_PROVIDER: o.provider } : {}),
   };
   process.stdout.write(execFileSync('node', [join(ENGINE, 'facts.mjs')], { cwd, env, encoding: 'utf8' }));
   const tier = /tier=(\S+)/.exec(readFileSync(ghOut, 'utf8'))?.[1] ?? 'none';

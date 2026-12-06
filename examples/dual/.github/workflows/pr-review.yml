@@ -21,9 +21,9 @@
 #                                  only "Copilot Requests" (or, with copilot_ghes
 #                                  on, a token for the instance)
 #   secrets.PR_REVIEW_ID_KEY, secrets.PR_REVIEW_ISSUE_TOKEN   publish (below)
-# Each token reaches only its own provider's step; validate requires both
-# tokens when the provider is an expression, and both sandboxes in the pinned
-# kit. Replace KIT_SHA with a full kit commit SHA (the same in both uses:); on
+# Each token reaches only its own provider's step; with the provider an
+# expression, validate requires both tokens (Copilot: or copilot-requests:
+# write) and both sandboxes in the pinned kit. Replace KIT_SHA with a full kit commit SHA (the same in both uses:); on
 # GitHub Enterprise Server, point them at the organization's kit mirror and set
 # kitOwner in .pr-review/config.json.
 name: PR Review

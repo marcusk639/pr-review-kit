@@ -143,7 +143,8 @@ Copilot. Switching back is the same one-input change; `.pr-review/` stays as it 
 Both providers from one workflow: copy `examples/dual/.github/workflows/pr-review.yml`. The provider comes from
 `vars.PR_REVIEW_PROVIDER` (`claude` by default, or `copilot`) and the model from `vars.PR_REVIEW_MODEL`; the step
 gets both tokens and each reaches only its own provider's step. Switching is a variable change, no PR. `validate`
-then requires both tokens and checks that the pinned kit carries both sandboxes.
+then requires both tokens (for Copilot, `copilot-requests: write` also counts) and checks that the pinned kit
+carries both sandboxes. A Copilot learn job may hold `copilot-requests: write`; no other write permission.
 
 GitHub Enterprise Server organization: copy `examples/copilot-ghes/.github/workflows/` unchanged into each
 repository and set `kitOwner` in `.pr-review/config.json` to the owner of the organization's kit mirror (with

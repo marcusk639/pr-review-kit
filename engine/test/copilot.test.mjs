@@ -157,10 +157,12 @@ function fakeCli(dir) {
     `#!${process.execPath}
 const fs = require('node:fs');
 const rec = process.env.HOME + '/../calls.jsonl';
-fs.appendFileSync(rec, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env }) + '\\n');
+const outDir = (process.argv.find((a) => a.startsWith('--add-dir=')) || '').slice(10);
+fs.appendFileSync(rec, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env, hadFindings: fs.existsSync(outDir + '/findings.json') }) + '\\n');
 const mode = fs.readFileSync(process.env.HOME + '/../mode', 'utf8').trim();
 const model = (process.argv.find((a) => a.startsWith('--model=')) || '').slice(8);
 if (mode === 'unavailable' && model !== 'auto') { process.stderr.write('Execution failed: Model "' + model + '" is not available.\\n'); process.exit(1); }
+if (mode === 'partial-unavailable' && model !== 'auto') { fs.writeFileSync(outDir + '/findings.json', '{"complete": true, "findings": []}'); process.stderr.write('Execution failed: Model "' + model + '" is not available.\\n'); process.exit(1); }
 if (mode === 'stdout-unavailable') { process.stdout.write('Model "x" is not available.\\n'); process.exit(1); }
 if (mode === 'fail') { process.stderr.write('Error: 429 rate limit\\n'); process.exit(1); }
 if (mode === 'sleep') { setTimeout(() => {}, 600000); return; }
@@ -315,4 +317,70 @@ test('review run on GitHub Enterprise Server (copilot_ghes on): the instance fro
 test('the Copilot work directories are removed after the job (self-hosted runners keep RUNNER_TEMP)', () => {
   assert.match(stepOf(read('actions/publish/action.yml'), 'Cleanup'), /rm -rf "\$\{\{ runner\.temp \}\}\/pr-review-copilot-review" "\$\{\{ runner\.temp \}\}\/copilot-cli"/);
   assert.match(stepOf(read('actions/learn/action.yml'), 'Cleanup Copilot'), /if: always\(\)/);
+});
+
+test('review run: before the auto retry the first attempt\'s outputs are removed, and the model is asked to say it fell back', () => {
+  const { r, calls, out } = runWithConfig('run-partial', 'partial-unavailable');
+  assert.equal(r.status, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].hadFindings, false, 'no output of the failed attempt survives into the retry');
+  assert.match(calls[1].argv[1], /reviewed with Copilot auto; claude-opus-5\.5 unavailable/);
+  assert.ok(!existsSync(join(out, 'findings.json')));
+});
+
+test('review run: model auto runs once; on the GHES provider an unavailable model is not retried', () => {
+  assert.equal(runWithConfig('run-auto', 'unavailable', { COPILOT_MODEL: 'auto' }).calls.length, 1);
+  const ghes = runWithConfig('run-ghes-unavail', 'unavailable', { COPILOT_GHES: 'on', GITHUB_SERVER_URL: 'https://git.cgifederal.example' });
+  assert.equal(ghes.r.status, 1);
+  assert.equal(ghes.calls.length, 1);
+});
+
+test('review run: on GHES with copilot_ghes off, the instance\'s workflow token never goes to github.com', () => {
+  const { r, calls } = runWithConfig('run-ghes-s2s', 'ok', { COPILOT_S2S: 'true', GITHUB_SERVER_URL: 'https://git.cgifederal.example' });
+  assert.equal(r.status, 1);
+  assert.equal(calls.length, 0);
+  assert.match(r.stdout, /set copilot_ghes: on, or pass a github\.com copilot_token/);
+  assert.equal(runWithConfig('run-ghes-pat', 'ok', { COPILOT_S2S: 'false', GITHUB_SERVER_URL: 'https://git.cgifederal.example' }).r.status, 0, 'a github.com PAT is fine');
+});
+
+test('review run: COPILOT_GHES_HOST is honoured locally but ignored in Actions', () => {
+  const local = runWithConfig('run-host-local', 'ok', { COPILOT_GHES_HOST: 'git.cgifederal.example' });
+  assert.equal(local.calls[0].env.COPILOT_PROVIDER_GHES_HOST, 'git.cgifederal.example');
+  const ci = runWithConfig('run-host-ci', 'ok', { COPILOT_GHES_HOST: 'git.cgifederal.example', GITHUB_ACTIONS: 'true' });
+  assert.ok(!('COPILOT_PROVIDER_GHES_HOST' in ci.calls[0].env));
+  assert.equal(ci.calls[0].env.COPILOT_GITHUB_TOKEN, 'copilot-tok');
+});
+
+test('distill run: the tree is the workspace .pr-review/, and proposals.json is the only writable file', () => {
+  const ws = join(tmp, 'distill-run-ws');
+  mkdirSync(ws, { recursive: true });
+  cpSync(join(KIT, 'examples/consumer/.pr-review'), join(ws, '.pr-review'), { recursive: true });
+  writeFileSync(join(ws, 'app.py'), 'x\n');
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: ws });
+  execFileSync('git', ['add', '-A'], { cwd: ws });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'c'], { cwd: ws });
+  const work = join(tmp, 'distill-run-work');
+  const out = join(tmp, 'distill-run-out');
+  mkdirSync(work, { recursive: true });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(work, 'mode'), 'ok');
+  const r = spawnSync(process.execPath, [RUNNER, 'distill'], { cwd: ws, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, OUT: out, COPILOT_WORK: work, COPILOT_BIN: fakeCli(work), COPILOT_TOKEN: 't', PR_REVIEW_PROMPT: 'Follow DISTILL.md' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [c] = readFileSync(join(work, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(realpathSync(c.cwd), realpathSync(join(work, 'tree')));
+  assert.deepEqual(c.argv.filter((a) => a.startsWith('--allow-tool')), [`--allow-tool=write(${join(realpathSync(out), 'proposals.json')})`]);
+  assert.ok(existsSync(join(work, 'tree/.pr-review/config.json')) && !existsSync(join(work, 'tree/app.py')));
+});
+
+test('action wiring: every step that neutralizes knows the provider, and each token sits only in its own step', () => {
+  const review = read('actions/review/action.yml');
+  for (const name of ['Neutralize PR head', 'External counterparts', 'Facts']) assert.match(stepOf(review, name), /PR_REVIEW_PROVIDER: \$\{\{ inputs\.provider \}\}/, name);
+  assert.match(stepOf(review, 'Review (Copilot)'), /inputs\.copilot_token/);
+  assert.ok(!stepOf(review, 'Review').includes('copilot_token'), 'no Copilot token in the Claude step');
+  assert.ok(!stepOf(review, 'Review (Copilot)').includes('claude_code_oauth_token'), 'no Claude token in the Copilot step');
+  const learn = read('actions/learn/action.yml');
+  assert.match(stepOf(learn, 'Distill (Copilot)'), /if: inputs\.provider == 'copilot' &&/);
+  assert.match(stepOf(learn, 'Distill (Copilot)'), /inputs\.copilot_token/);
+  assert.ok(!stepOf(learn, 'Distill').includes('copilot_token'));
+  assert.match(stepOf(learn, 'Run start'), /provider must be claude or copilot/);
 });

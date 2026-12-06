@@ -376,7 +376,8 @@ Everything outside the model step is the same for both providers: facts, the tru
 files, `REVIEW.md`, publish, the security channels and the learning loop. A consumer switches with one input on the
 review (and learn) action; `.pr-review/` and the learned memory do not change. The input may be one expression
 (`provider: ${{ vars.PR_REVIEW_PROVIDER || 'claude' }}`, `examples/dual/`): the workflow then passes both tokens,
-and `validate` requires both and checks the pinned kit for both sandboxes.
+and `validate` requires both (for Copilot, `copilot-requests: write` also counts) and checks the pinned kit for
+both sandboxes.
 
 | Input              | Provider `claude` (default)                    | Provider `copilot`                                                                                                           |
 | ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -394,13 +395,13 @@ Copilot CLI's path rules match exact paths, not globs, so the Claude deny lists 
 | Control                                       | Effect                                                                                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Working directory = review tree               | `RUNNER_TEMP/pr-review-copilot-review/tree`: a read-only copy of the PR head's tracked files after neutralize, the trust `.pr-review/` and the external copies. No `.git`, `.review-base`, `.review-publish`, `.claude-pr`, withheld path or symlink |
-| `--add-dir=OUT`                               | The only other directory the CLI may read. A non-interactive run refuses every read outside the two roots (verified: `view`, `grep`, `glob`)                   |
+| `--add-dir=OUT`                               | The only other directory the CLI may read. A non-interactive run refuses every read outside the two roots (checked by hand against 1.0.121: `view` and `grep` refused, `glob` matched nothing; `copilot-live.test.mjs` re-checks with the pinned CLI) |
 | `--available-tools=view,glob,grep,create,edit,apply_patch` | The only tools the model is told about: no shell, web, MCP, memory, skill, subagent or `ask_user` tool                                         |
 | `--allow-tool=write(<OUT>/<file>)`            | One rule per output file (`inline.json`, `findings.json`, `summary.md`; distill: `proposals.json`). Every other write is refused (no interactive approval)      |
 | `--deny-tool=shell,url,memory`                | Belt and braces, in case a CLI version exposes one of them                                                                                                   |
 | `--no-custom-instructions`                    | No `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.github/instructions/`, `.claude/rules/` (the tree holds them only as `*.pr-head` anyway) |
 | `--disable-builtin-mcps`, `--disallow-temp-dir`, `--no-bash-env`, `--no-experimental` | No GitHub MCP server, no system temp dir, no `BASH_ENV`, no experimental tools                                           |
-| Environment                                   | Only `PATH`, a fresh `HOME` and `COPILOT_HOME`, `COPILOT_AUTO_UPDATE=false` (the pinned CLI, never a newer cached one) and the Copilot token (`S2STOKENS=true` for the workflow token). No runner, OIDC or GitHub write token |
+| Environment                                   | Only `PATH`, a fresh `HOME` and `COPILOT_HOME`, `COPILOT_AUTO_UPDATE=false` (the pinned CLI, never a newer cached one), `NO_COLOR`, `LANG` and the Copilot token (`S2STOKENS=true` for the workflow token; the `COPILOT_PROVIDER_GHES_*` and `COPILOT_OFFLINE` variables with `copilot_ghes: on`). No runner or OIDC token; no repository-write credential when `copilot_token` is a PAT (see the note below for the workflow token) |
 | Wall clock                                    | The CLI is killed after `timeout_minutes`; the step fails and publish reports "review did not complete"                                                      |
 
 OUT is an `--add-dir`, and Copilot loads skills and agents from `.github/`, `.agents/` and `.claude/` under an
@@ -564,12 +565,13 @@ only in the publish step.
 `engine/neutralize.mjs` runs after the knowledge restore and **before facts**:
 
 - Every symlink becomes a plain placeholder file.
-- Agent instruction and config files at any depth (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`,
-  `copilot-instructions.md`, `.mcp.json`, `.claude.json`), nested `.claude/`, `.agents/`, `.copilot/` and
-  `.gemini/` directories, the Copilot directories under `.github/` (`instructions`, `agents`, `skills`, `prompts`,
-  `chatmodes`, `hooks`; never `workflows`), `mcp.json` under `.github/` and `.vscode/`, search-tool control files
-  (`.ignore`, `.rgignore`, `.gitignore`, `.ripgreprc`) and git control files (`.gitconfig`, `.gitattributes`,
-  `.gitmodules`, `.config/git/`) are renamed `*.pr-head`.
+- `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` and `.claude.json` at any depth, nested `.claude/`
+  directories, search-tool control files (`.ignore`, `.rgignore`, `.gitignore`, `.ripgreprc`) and git control
+  files (`.gitconfig`, `.gitattributes`, `.gitmodules`, `.config/git/`) are renamed `*.pr-head`.
+- With provider `copilot` also: `GEMINI.md`, `copilot-instructions.md` and `lsp.json` at any depth, nested
+  `.agents/`, `.copilot/` and `.gemini/` directories, the directories under `.github/` that Copilot loads
+  (`instructions`, `agents`, `skills`, `prompts`, `chatmodes`, `hooks`, `copilot`; never `workflows`), and
+  `mcp.json` under `.github/` and `.vscode/`. Claude consumers keep reading those as plain files.
 - The root `.claude/settings*.json` are removed (claude-code-action restores `.claude/` from the base branch).
 - The model reads their **changes** from `OUT/pr.diff`, as content to review, not instructions.
 

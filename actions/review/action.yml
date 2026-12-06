@@ -7,9 +7,10 @@ description: >-
   workspace (fetch-depth 0, persist-credentials false). Before the model runs,
   the PR head is neutralized: no symlinks, no nested instruction files. The
   model runs on one provider: Claude Code (claude-code-action) or GitHub
-  Copilot CLI. Either way it has no shell, network, MCP, skill or posting
-  tool, loads no project settings or custom instructions, and writes only its
-  output files under OUT; the publish action posts.
+  Copilot CLI. Either way it has no network, MCP, skill or posting tool and no
+  shell (Claude: unless config.model opts into gh read or the reply command),
+  loads no project settings or custom instructions, and writes only its output
+  files under OUT; the publish action posts.
 inputs:
   provider:
     description: >-
@@ -40,7 +41,8 @@ inputs:
     description: >-
       Model for the provider. Empty means opus for claude and claude-opus-5.5
       for copilot (which falls back to Copilot's auto choice, with a warning,
-      when the token cannot use the model).
+      when the token cannot use the model); with copilot_ghes on, empty means
+      the instance admin's model and there is no fallback.
     required: false
     default: ""
   effort:
@@ -401,7 +403,8 @@ runs:
     # write tools exist; shell, web, MCP, memory, skills and subagents do not.
     # No custom instructions, an empty COPILOT_HOME, and a minimal environment
     # holding only the Copilot token. config.model tools and Serena are not
-    # offered (facts says so). The token reaches only this step.
+    # offered (facts.md and the prompt say so). The token reaches only this
+    # step; with an empty copilot_token it is github.token (the job's permissions).
     - name: Review (Copilot)
       id: review_copilot
       if: inputs.provider == 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'

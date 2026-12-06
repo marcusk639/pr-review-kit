@@ -97,6 +97,7 @@ async function runChecks({ files, repoRoot, baseSha, headSha, title, baseDir, pr
 // this to say so instead of reporting a failed review. Claude provider only:
 // the Copilot provider has no such check.
 export const workflowEdited = (base, head) => base == null || head == null || base !== head;
+export const tracksWorkflowEdit = (provider) => provider !== 'copilot';
 
 let tierWritten = false;
 const NO_TOOLS = { shell: 'off', allow: '' };
@@ -180,12 +181,12 @@ function githubDeps(env) {
 // The project from the base checkout, or null (then: tier none, no review).
 // The Copilot provider gives the model no shell (its permission rules cannot
 // limit a shell to the exact gh and reply commands), so config.model's opt-in
-// tools are off there and facts.md says so.
+// tools are off there; facts.md's Shell line says why (modelToolsWithheld).
 export function forProvider(project, provider) {
   if (provider !== 'copilot') return project;
   const { model } = project.config;
   if (model.ghRead || model.reply) process.stdout.write('facts: config.model tools (gh read, reply) are not available with the copilot provider\n');
-  return { ...project, config: { ...project.config, model: { ...model, ghRead: false, reply: false } } };
+  return { ...project, modelToolsWithheld: Boolean(model.ghRead || model.reply), config: { ...project.config, model: { ...model, ghRead: false, reply: false } } };
 }
 
 export async function prepareProject(baseDir) {
@@ -248,7 +249,7 @@ async function main() {
     const repoRoot = process.cwd();
     const { files: prFiles, hunkRanges } = readPrDiff(BASE_SHA, HEAD_SHA, repoRoot);
     state.hunkRanges = hunkRanges;
-    if (env.PR_REVIEW_PROVIDER !== 'copilot') state.workflowEdited = workflowEdited(readOr(join(baseDir, project.config.workflowPath)), readAt(HEAD_SHA, project.config.workflowPath, repoRoot));
+    if (tracksWorkflowEdit(env.PR_REVIEW_PROVIDER)) state.workflowEdited = workflowEdited(readOr(join(baseDir, project.config.workflowPath)), readAt(HEAD_SHA, project.config.workflowPath, repoRoot));
     const paths = [...new Set(prFiles.flatMap((f) => [f.oldFile, f.file]).filter(Boolean))];
     state.changedFiles = paths.slice(0, MAX_CHANGED);
     setKnownPaths(paths);
