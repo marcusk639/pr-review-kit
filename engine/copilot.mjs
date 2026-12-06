@@ -202,7 +202,28 @@ function runCli({ bin, args, env, cwd, timeoutMs, log }) {
   else if (r.error?.code === 'ENOENT') appendFileSync(log, `\npr-review: Copilot CLI not found at ${bin} (see the Install Copilot CLI step)\n`);
   else if (r.error) appendFileSync(log, `\npr-review: copilot did not start (${r.error.code ?? 'error'})\n`);
   // Only the CLI's own stderr decides a retry: stdout carries model text.
-  return { ok: !r.error && r.status === 0, stderr: r.stderr ?? '' };
+  return { ok: !r.error && r.status === 0, status: r.status, stderr: r.stderr ?? '' };
+}
+
+// Copilot CLI ignores a classic PAT and then reports "No authentication information found"
+// (docs.github.com: Troubleshooting GitHub Copilot CLI authentication). Never echoes the token.
+export function tokenProblem(token) {
+  return /^ghp_/.test(token ?? '')
+    ? 'copilot_token is a classic personal access token (ghp_), which Copilot CLI does not accept: use a fine-grained personal access token owned by a personal account, with only the "Copilot Requests" permission'
+    : null;
+}
+
+const AUTH_FAILURE_RE = /No authentication information found|Authentication failed|Classic Personal Access Tokens/;
+const STDERR_LINES = 20;
+
+// The CLI's stderr for the step log. Every line is prefixed, so no line can act as a
+// workflow command (::add-mask::, ::error:: ...); the token is masked; at most STDERR_LINES.
+export function stderrReport(stderr, token) {
+  const lines = (stderr ?? '').split('\n').filter((l) => l.trim() !== '');
+  const mask = (l) => (token ? l.split(token).join('***') : l);
+  const shown = lines.slice(0, STDERR_LINES).map((l) => `copilot stderr: ${mask(l)}`);
+  if (lines.length > STDERR_LINES) shown.push(`copilot stderr: (${lines.length - STDERR_LINES} more line(s) in the execution log)`);
+  return shown.join('\n');
 }
 
 function main() {
@@ -261,6 +282,8 @@ function main() {
   // data residency, is GitHub's cloud: its workflow token is a Copilot token.)
   const server = /^https:\/\/([^/]+)\/?$/.exec(env.GITHUB_SERVER_URL ?? '')?.[1];
   if (!ghesHost && env.COPILOT_S2S === 'true' && server && server !== 'github.com' && !server.endsWith('.ghe.com')) throw new Error('on GitHub Enterprise Server, set copilot_ghes: on, or pass a github.com copilot_token');
+  const problem = ghesHost ? null : tokenProblem(env.COPILOT_TOKEN);
+  if (problem) throw new Error(problem);
   const cliEnv = copilotEnv({ token: env.COPILOT_TOKEN, s2s: env.COPILOT_S2S === 'true', ghesHost, home });
   const run = (model, prompt = env.PR_REVIEW_PROMPT) => runCli({ bin, args: copilotArgs({ prompt, model, effort: env.COPILOT_EFFORT || '', out, writable: OUTPUT_FILES[mode], logDir }), env: cliEnv, cwd: tree, timeoutMs: minutes * 60000, log });
   // On a GHES instance's provider the admin chose the model: pass one only when
@@ -278,7 +301,15 @@ function main() {
     const note = mode === 'review' ? `\nThe configured model (${model}) was not available, so Copilot chose one: say "reviewed with Copilot auto; ${model} unavailable" under ## Not reviewed / limits.` : '';
     r = run('auto', `${env.PR_REVIEW_PROMPT}${note}`);
   }
-  if (!r.ok) process.exitCode = 1;
+  if (!r.ok) {
+    process.exitCode = 1;
+    // Publish only says the review did not complete: the reason belongs in this step's log.
+    const report = stderrReport(r.stderr, env.COPILOT_TOKEN);
+    process.stdout.write(`::error::pr-review copilot: the Copilot CLI failed (${r.status === null ? 'no exit code' : `exit ${r.status}`}); its error follows\n${report ? `${report}\n` : ''}`);
+    if (!ghesHost && AUTH_FAILURE_RE.test(r.stderr)) {
+      process.stdout.write('::error::pr-review copilot: authentication failed: copilot_token must be a fine-grained personal access token owned by a personal account (not an organization) with only the "Copilot Requests" permission, or empty with copilot-requests: write on an organization repository\n');
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
