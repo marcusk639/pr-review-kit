@@ -63,6 +63,37 @@ test('a git failure writes an unavailable note instead of throwing', () => {
   assert.match(read('commits.txt'), /unavailable/);
 });
 
+test('a binary file (by content and a binary extension) is a stub in pr.diff, so it cannot truncate the code diff', () => {
+  const r2 = mkdtempSync(join(tmpdir(), 'material-bin-'));
+  const o2 = mkdtempSync(join(tmpdir(), 'material-bin-out-'));
+  const g2 = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: r2, encoding: 'utf8' }).trim();
+  const put2 = (p, c) => { mkdirSync(dirname(join(r2, p)), { recursive: true }); writeFileSync(join(r2, p), c); };
+  try {
+    g2('init', '-q', '-b', 'main');
+    put2('seed.txt', 's\n');
+    g2('add', '-A'); g2('commit', '-qm', 'base');
+    const base = g2('rev-parse', 'HEAD');
+    // A rebuilt PDF bigger than MAX_DIFF, a code change, a NUL-laden .py and a
+    // .gitattributes that would mark code as binary: only the PDF may be elided.
+    put2('docs/book.pdf', Buffer.concat([Buffer.from('%PDF-1.7\n\0'), Buffer.alloc(MAX_DIFF + 4096, 0x41)]));
+    put2('src/app.py', 'def refuse():\n    return "refused"\n');
+    put2('src/sneaky.py', 'x = 1\0\nimport os  # hidden?\n');
+    put2('.gitattributes', '*.py binary\n');
+    g2('add', '-A'); g2('commit', '-qm', 'pr');
+    const head = g2('rev-parse', 'HEAD');
+    const m = writeMaterial(o2, { baseSha: base, headSha: head, tier: 'full', cwd: r2 });
+    const diff = readFileSync(join(o2, 'pr.diff'), 'utf8');
+    assert.equal(m.prDiffTruncated, false, 'the PDF no longer pushes the diff past the cap');
+    assert.match(diff, /^diff --git a\/docs\/book\.pdf b\/docs\/book\.pdf\n\[binary file changed: content not shown/m);
+    assert.ok(!diff.includes('AAAAAAAA'), 'no PDF bytes in pr.diff');
+    assert.match(diff, /return "refused"/, 'code shows despite .gitattributes');
+    assert.match(diff, /import os {2}# hidden\?/, 'a NUL byte in a code file does not hide it');
+  } finally {
+    rmSync(r2, { recursive: true, force: true });
+    rmSync(o2, { recursive: true, force: true });
+  }
+});
+
 test('capText truncates at the byte cap with a note', () => {
   const big = 'x'.repeat(MAX_DIFF + 10);
   const c = capText(big, MAX_DIFF);

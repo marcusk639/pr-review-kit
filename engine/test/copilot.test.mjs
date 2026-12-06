@@ -165,6 +165,9 @@ if (mode === 'unavailable' && model !== 'auto') { process.stderr.write('Executio
 if (mode === 'partial-unavailable' && model !== 'auto') { fs.writeFileSync(outDir + '/findings.json', '{"complete": true, "findings": []}'); process.stderr.write('Execution failed: Model "' + model + '" is not available.\\n'); process.exit(1); }
 if (mode === 'stdout-unavailable') { process.stdout.write('Model "x" is not available.\\n'); process.exit(1); }
 if (mode === 'fail') { process.stderr.write('Error: 429 rate limit\\n'); process.exit(1); }
+if (mode === 'noauth') { process.stderr.write('Error: No authentication information found.\\n\\nCopilot can be authenticated with GitHub using an OAuth Token or a Fine-Grained Personal Access Token.\\n'); process.exit(1); }
+if (mode === 'echo-token') { process.stderr.write('Error: Authentication failed for ' + process.env.COPILOT_GITHUB_TOKEN + '\\n'); process.exit(1); }
+if (mode === 'workflow-command') { process.stderr.write('::add-mask::nothing\\n::error::forged by the CLI\\n'); process.exit(1); }
 if (mode === 'sleep') { setTimeout(() => {}, 600000); return; }
 process.stdout.write('done\\n');
 `,
@@ -204,6 +207,37 @@ test('review run: a failing CLI fails the step and leaves its error in the execu
   const { r, work } = runWithConfig('run-fail', 'fail');
   assert.equal(r.status, 1);
   assert.match(readFileSync(join(work, 'execution.log'), 'utf8'), /429 rate limit/);
+});
+
+test('review run: a failing CLI shows its own error in the step log, not only in the execution log', () => {
+  const { r } = runWithConfig('run-fail-shown', 'fail');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /::error::pr-review copilot: the Copilot CLI failed \(exit 1\)/);
+  assert.match(r.stdout, /^copilot stderr: Error: 429 rate limit$/m);
+});
+
+test('review run: an authentication failure names the token the CLI accepts', () => {
+  const { r } = runWithConfig('run-noauth', 'noauth');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^copilot stderr: Error: No authentication information found\.$/m);
+  assert.match(r.stdout, /::error::.*fine-grained personal access token.*personal account.*Copilot Requests/);
+});
+
+test('review run: the CLI\'s error never shows the token or runs as a workflow command', () => {
+  const echoed = runWithConfig('run-echo-token', 'echo-token');
+  assert.ok(!echoed.r.stdout.includes('copilot-tok'), echoed.r.stdout);
+  assert.match(echoed.r.stdout, /^copilot stderr: Error: Authentication failed for \*\*\*$/m);
+  const forged = runWithConfig('run-workflow-command', 'workflow-command');
+  assert.ok(!/^::(add-mask|error)::(nothing|forged)/m.test(forged.r.stdout), forged.r.stdout);
+  assert.match(forged.r.stdout, /^copilot stderr: ::error::forged by the CLI$/m);
+});
+
+test('review run: a classic PAT is refused before the CLI runs (Copilot CLI ignores ghp_ tokens)', () => {
+  const { r, calls } = runWithConfig('run-classic-pat', 'ok', { COPILOT_TOKEN: 'ghp_0123456789abcdefghijklmnopqrstuvwxyz' });
+  assert.equal(r.status, 1);
+  assert.equal(calls.length, 0);
+  assert.match(r.stdout, /::error::pr-review copilot: .*classic personal access token \(ghp_\)/);
+  assert.ok(!r.stdout.includes('ghp_0123'), 'the token itself is never printed');
 });
 
 test('review run: the wall-clock limit kills the CLI and fails the step', () => {
