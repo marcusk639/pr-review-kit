@@ -7,6 +7,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 // Which kit action input each secret role may be mapped to.
 const ROLES = {
   claude_code_oauth_token: { actions: ['review', 'learn'], what: 'the review or learn action' },
+  copilot_token: { actions: ['review', 'learn'], what: 'the review or learn action' },
   id_key: { actions: ['publish'], what: 'the publish action' },
   advisory_token: { actions: ['publish'], what: 'the publish action' },
   private_issue_token: { actions: ['publish'], what: 'the publish action' },
@@ -35,8 +36,9 @@ export function stepsOf(yml) {
 }
 
 // Only the canonical kit, as the step's own uses: key.
+// The default owner; a mirror (GitHub Enterprise Server) sets config.kitOwner.
 export const KIT_OWNER = 'marcusk639';
-export const kitAction = (step) => new RegExp(`^\\s*(?:- )?uses:\\s*['"]?${KIT_OWNER}/pr-review-kit/actions/([\\w-]+)@`, 'm').exec(step)?.[1] ?? null;
+export const kitAction = (step, owner = KIT_OWNER) => new RegExp(`^\\s*(?:- )?uses:\\s*['"]?${owner}/pr-review-kit/actions/([\\w-]+)@`, 'm').exec(step)?.[1] ?? null;
 
 function checkUses(text, errors) {
   for (const m of text.matchAll(/uses:\s*['"]?([^\s'"]+)/g)) {
@@ -52,7 +54,7 @@ function checkUses(text, errors) {
 
 // secrets.X, secrets['X'], secrets["X"], any case (GitHub expressions are case-insensitive).
 const SECRET = /secrets(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])/gi;
-const NOT_MAPPED = (name) => `secret ${name} is not mapped to a kit input (only claude_code_oauth_token, id_key, advisory_token, private_issue_token, redact_terms)`;
+const NOT_MAPPED = (name) => `secret ${name} is not mapped to a kit input (only claude_code_oauth_token, copilot_token, id_key, advisory_token, private_issue_token, redact_terms)`;
 
 // The workflow token: ${{ github.token }} is the preferred reference and is
 // not a secrets.* expression. secrets.GITHUB_TOKEN (the built-in) and
@@ -63,7 +65,7 @@ const TOKEN_SECRETS = { GITHUB_TOKEN: 'secrets.GITHUB_TOKEN works but ${{ github
 // Token secrets may appear only on a step that is not a kit action: never in
 // job- or workflow-level env (it would reach facts and the model's step) and
 // never on a kit step (the kit takes the token itself, as github.token).
-function checkTokenPlacement(text, steps, errors, warnings) {
+function checkTokenPlacement(text, steps, errors, warnings, kitAction) {
   const tokens = (t) => [...t.matchAll(SECRET)].map((m) => (m[1] ?? m[2]).toUpperCase()).filter((n) => n in TOKEN_SECRETS);
   const inSteps = [];
   for (const step of steps) {
@@ -78,8 +80,8 @@ function checkTokenPlacement(text, steps, errors, warnings) {
   for (const n of new Set(tokens(text))) warnings.push(TOKEN_SECRETS[n]);
 }
 
-function checkSecrets(text, steps, errors, warnings = []) {
-  checkTokenPlacement(text, steps, errors, warnings);
+function checkSecrets(text, steps, errors, warnings, kitAction) {
+  checkTokenPlacement(text, steps, errors, warnings, kitAction);
   if (/toJSON\s*\(\s*secrets\s*\)/i.test(text)) errors.push('toJSON(secrets) exposes every secret; map each one to its kit input');
   if (/^\s*secrets:\s*inherit\s*$/im.test(text)) errors.push('secrets: inherit passes every secret; map each one to its kit input');
   const names = (t) => [...t.matchAll(SECRET)].map((m) => m[1] ?? m[2]).filter((n) => !(n.toUpperCase() in TOKEN_SECRETS));
@@ -98,6 +100,19 @@ function checkSecrets(text, steps, errors, warnings = []) {
   for (const name of outside) errors.push(NOT_MAPPED(name));
 }
 
+// The model provider a kit step names: a literal claude or copilot (default
+// claude), or "either" for a single ${{ }} expression (a repository or
+// organization variable picks it per run): validate then requires both tokens
+// and both sandboxes in the pinned kit. Anything else is null (an error).
+export function providerOf(step) {
+  if (!step) return 'claude';
+  const m = /^\s*provider:\s*(.*?)\s*$/m.exec(step);
+  if (!m) return 'claude';
+  const v = m[1].replace(/^(['"])(.*)\1$/, '$2');
+  if (v === 'claude' || v === 'copilot') return v;
+  return /^\$\{\{[^{}]+\}\}$/.test(v) ? 'either' : null;
+}
+
 // The job-level if: of the job that uses the review action (its folded text up to runs-on).
 function jobCondition(text) {
   const at = text.search(/pr-review-kit\/actions\/review@/);
@@ -108,7 +123,7 @@ function jobCondition(text) {
   return before.slice(i, end < 0 ? undefined : end);
 }
 
-function checkReviewShape(text, steps, { securityChannel }, errors, warnings) {
+function checkReviewShape(text, steps, { securityChannel }, errors, warnings, kitAction) {
   const cond = jobCondition(text);
   if (/pull_request_target/.test(text)) errors.push('the review workflow must not use pull_request_target (secrets would reach every PR event)');
   if (!/^\s{2}pull_request:/m.test(text) && !/^on:\s*\[?[^\n]*\bpull_request\b/m.test(text)) errors.push('the review workflow must trigger on pull_request');
@@ -127,6 +142,11 @@ function checkReviewShape(text, steps, { securityChannel }, errors, warnings) {
   if (checkouts.some((s) => !/persist-credentials:\s*false/.test(s))) errors.push('every checkout needs persist-credentials: false');
   if (checkouts[0] && !/fetch-depth:\s*0/.test(checkouts[0])) errors.push('the PR head checkout needs fetch-depth: 0 (facts diffs base...head)');
   for (const a of ['review', 'publish']) if (!steps.some((s) => kitAction(s) === a)) errors.push(`the workflow does not use pr-review-kit/actions/${a}`);
+  const reviewStep = steps.find((s) => kitAction(s) === 'review');
+  const provider = providerOf(reviewStep);
+  if (provider === null) errors.push('the review step\'s provider must be claude, copilot or one ${{ }} expression');
+  if (reviewStep && (provider === 'claude' || provider === 'either') && !/^\s*claude_code_oauth_token:/m.test(reviewStep)) errors.push(`provider ${provider === 'either' ? 'set by an expression' : 'claude'} needs claude_code_oauth_token on the review step`);
+  if (reviewStep && (provider === 'copilot' || provider === 'either') && !/^\s*copilot_token:/m.test(reviewStep) && !/^\s+copilot-requests:\s*write\s*$/m.test(text)) errors.push(`provider ${provider === 'either' ? 'set by an expression' : 'copilot'} needs copilot_token on the review step, or permissions copilot-requests: write (the workflow token then pays for Copilot)`);
   const pub = steps.find((s) => kitAction(s) === 'publish');
   if (pub && !/if:\s*(\$\{\{\s*)?(always\(\)|!cancelled\(\))/.test(pub)) errors.push('the publish step must run with if: always() (a failed review must never look clean)');
   if (pub && !/trust_sha:\s*\$\{\{\s*steps\.[\w-]+\.outputs\.trust_sha\s*\}\}/.test(pub)) errors.push("publish must receive the review action's trust_sha output");
@@ -135,22 +155,25 @@ function checkReviewShape(text, steps, { securityChannel }, errors, warnings) {
 }
 
 // kind: "review" (all rules) or "learn" (pins and secret roles only).
-export function checkWorkflow(yml, { kind = 'review', securityChannel = 'advisory' } = {}) {
+export function checkWorkflow(yml, { kind = 'review', securityChannel = 'advisory', kitOwner = KIT_OWNER } = {}) {
+  const kit = (step) => kitAction(step, kitOwner);
   const errors = [];
   const warnings = [];
   const text = stripComments(yml);
   const steps = stepsOf(text);
   const kitSha = checkUses(text, errors);
-  checkSecrets(text, steps, errors, warnings);
-  if (kind === 'review') checkReviewShape(text, steps, { securityChannel }, errors, warnings);
-  return { errors, warnings, kitSha, steps, text };
+  checkSecrets(text, steps, errors, warnings, kit);
+  if (kind === 'review') checkReviewShape(text, steps, { securityChannel }, errors, warnings, kit);
+  const provider = providerOf(steps.find((s) => kit(s) === (kind === 'learn' ? 'learn' : 'review')));
+  return { errors, warnings, kitSha, steps, text, provider };
 }
 
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
 // The kit commit a consumer pins: it exists, is on the kit's main branch (no
-// imposter commit from a fork), and its actions carry the sandbox.
-export function checkKitPin(sha, kitDir) {
+// imposter commit from a fork), and its actions carry the sandbox (with
+// provider copilot, the Copilot one too).
+export function checkKitPin(sha, kitDir, { provider = 'claude' } = {}) {
   const errors = [];
   try {
     git(['cat-file', '-e', `${sha}^{commit}`], kitDir);
@@ -181,6 +204,17 @@ export function checkKitPin(sha, kitDir) {
   for (const [needle, msg] of required) if (!review.includes(needle)) errors.push(`kit ${sha.slice(0, 7)}: ${msg}`);
   const learn = show('actions/learn/action.yml');
   for (const [needle, msg] of [['--setting-sources user', 'the distill model must run with --setting-sources user'], [',Skill,', 'the distill model must be denied the Skill tool'], ['- name: Default branch only', 'the learn action must refuse non-default branches']]) if (!learn.includes(needle)) errors.push(`kit ${sha.slice(0, 7)}: ${msg}`);
+  if (provider === 'copilot' || provider === 'either') {
+    const runner = show('engine/copilot.mjs');
+    const needed = [
+      [review.includes('- name: Review (Copilot)'), 'the review action has no Copilot provider'],
+      [runner.includes("'--no-custom-instructions'"), 'the Copilot model must run with --no-custom-instructions'],
+      [runner.includes("'--disable-builtin-mcps'"), 'the Copilot model must run with --disable-builtin-mcps'],
+      [runner.includes('`--available-tools=${MODEL_TOOLS.join'), 'the Copilot model must run with an --available-tools allowlist'],
+      [show('engine/copilot-cli/package-lock.json').includes('"integrity"'), 'the Copilot CLI must be pinned by a lockfile with integrity hashes'],
+    ];
+    for (const [ok, msg] of needed) if (!ok) errors.push(`kit ${sha.slice(0, 7)}: ${msg}`);
+  }
   if (!show('actions/propose/action.yml').includes('- name: Default branch only')) errors.push(`kit ${sha.slice(0, 7)}: the propose action must refuse non-default branches`);
   for (const a of ['review', 'publish', 'learn', 'propose']) {
     const yml = show(`actions/${a}/action.yml`);

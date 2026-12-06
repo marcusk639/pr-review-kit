@@ -15,7 +15,7 @@ function jobsOf(yml) {
 export function validateLearnWorkflow(root, project, { errors }) {
   const path = project.config.learnWorkflowPath;
   if (!path || !existsSync(join(root, path))) return;
-  const r = checkWorkflow(readFileSync(join(root, path), 'utf8'), { kind: 'learn' });
+  const r = checkWorkflow(readFileSync(join(root, path), 'utf8'), { kind: 'learn', kitOwner: project.config.kitOwner });
   errors.push(...r.errors.map((e) => `learning workflow: ${e}`));
   const wf = r.text;
   const sha = r.kitSha;

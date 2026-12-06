@@ -1,9 +1,11 @@
 // config.referenceFiles: base-branch copies of files the knowledge cites as a
 // source of truth but the model may not load as instructions (CLAUDE.md,
 // AGENTS.md, .claude/rules/). Read from git objects at the trust SHA (never a
-// symlink), they land under <OUT>/reference/ with a .ref suffix and any
-// .claude segment renamed dot-claude, so no tool treats them as config. The
-// model reads them as data. Withheld paths are never copied.
+// symlink), they land under <OUT>/reference/ with a .ref suffix and any agent
+// config segment (.claude, .github, .agents, .copilot, .gemini) renamed dot-*,
+// so no tool treats them as config: OUT is a directory Copilot loads skills
+// and agents from (.github/, .agents/, .claude/ under an --add-dir). The model
+// reads them as data. Withheld paths are never copied.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { listAt, readAt } from './git-read.mjs';
@@ -14,7 +16,8 @@ export const MAX_REFERENCE_FILES = 200;
 export const MAX_REFERENCE_BYTES = 256 * 1024;
 export const MAX_REFERENCE_TOTAL = 2 * 1024 * 1024;
 
-export const referenceName = (path) => `${path.split('/').map((s) => (s === '.claude' ? 'dot-claude' : s)).join('/')}.ref`;
+const CONFIG_SEGMENTS = new Set(['.claude', '.github', '.agents', '.copilot', '.gemini']);
+export const referenceName = (path) => `${path.split('/').map((s) => (CONFIG_SEGMENTS.has(s) ? `dot-${s.slice(1)}` : s)).join('/')}.ref`;
 
 // Returns { files: [{ path, ref }], skipped } (ref relative to OUT).
 export function writeReference(out, baseSha, cwd, project) {

@@ -2,9 +2,17 @@
 // Consumer tooling for pr-review-kit. Run from the consumer repo's root.
 //   local --base <sha> --head <sha> [--project <dir>] [--findings f.json] [--summary s.md]
 //         [--inline i.json] [--show-private] [--assume-private-verified]
+//         [--provider copilot [--model m] [--effort e]] [--title <PR title>]
 //     Facts against the local repo (offline: no GitHub, no prior state), with
 //     the project read from the base commit (or --project, a working copy of
-//     .pr-review), then publish in dry-run mode.
+//     .pr-review), then publish in dry-run mode. --provider copilot also runs
+//     the review model through Copilot CLI (engine/copilot.mjs) in a throwaway
+//     clone of the head; the token is COPILOT_TOKEN, else `gh auth token`, and
+//     the CLI is COPILOT_BIN, else copilot on PATH; COPILOT_GHES_HOST=<host> uses a
+//     GitHub Enterprise Server instance's own Copilot provider (offline). Replaying past PRs this way
+//     compares a provider against the reviews they already had.
+//     --title is the PR's title (default: the head commit's subject, which for
+//     a PR whose last commit is a merge is "Merge branch ...").
 //   learn --repo <owner/name>
 //     The learning job without the model or the PR: collects trusted feedback
 //     from GitHub (read-only; needs GH_TOKEN), applies it and prints the
@@ -47,6 +55,34 @@ function baseCheckout(base, cwd, dir) {
   }
 }
 
+// The review model through Copilot CLI, as the action's Copilot step runs it,
+// against a shared clone of the head (neutralize renames files; the user's
+// checkout is never touched). Returns the step outcome.
+function localCopilot({ cwd, tmp, head, base, baseDir, out, o }) {
+  const clone = join(tmp, 'head');
+  git(['clone', '-q', '--shared', '--no-checkout', cwd, clone], cwd);
+  git(['-c', 'advice.detachedHead=false', 'checkout', '-q', head], clone);
+  execFileSync('node', [join(ENGINE, 'neutralize.mjs'), clone], { stdio: 'inherit', env: { ...process.env, PR_REVIEW_PROVIDER: 'copilot' } });
+  let token = process.env.COPILOT_TOKEN;
+  if (!token) {
+    process.stderr.write('pr-review: COPILOT_TOKEN is unset; using `gh auth token`, a broader token than Copilot needs (a fine-grained PAT with only Copilot Requests is safer)\n');
+    try {
+      token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      throw new Error('--provider copilot needs COPILOT_TOKEN or a signed-in gh');
+    }
+  }
+  const prompt = `Follow ${out}/REVIEW.md, then the project addendum .pr-review/REVIEW.md. OUT=${out}. Base ${base}, head ${head}. Your working directory is the repository root: a read-only copy of the PR head's tracked files, with no .git.`;
+  const env = { PATH: process.env.PATH, OUT: out, COPILOT_WORK: join(tmp, 'copilot'), COPILOT_BIN: process.env.COPILOT_BIN || 'copilot', COPILOT_TOKEN: token, COPILOT_MODEL: o.model ?? '', COPILOT_EFFORT: o.effort ?? '', COPILOT_TIMEOUT_MINUTES: o['timeout-minutes'] ?? '', COPILOT_GHES_HOST: process.env.COPILOT_GHES_HOST ?? '', PR_REVIEW_PROMPT: prompt, PR_REVIEW_BASE: baseDir, GITHUB_OUTPUT: join(tmp, 'github-output') };
+  process.stdout.write(`\n=== copilot review (${o.model || 'default model'}) ===\n`);
+  try {
+    execFileSync('node', [join(ENGINE, 'copilot.mjs'), 'review'], { cwd: clone, env, stdio: 'inherit' });
+    return 'success';
+  } catch {
+    return 'failure';
+  }
+}
+
 async function local(o) {
   const cwd = process.cwd();
   if (!o.base || !o.head) throw new Error('local needs --base <sha> and --head <sha>');
@@ -66,7 +102,7 @@ async function local(o) {
   writeFileSync(ghOut, '');
   const env = {
     ...process.env, OUT: out, STATE_FILE: join(tmp, 'snapshot', 'state.json'), GITHUB_OUTPUT: ghOut,
-    BASE_SHA: base, HEAD_SHA: head, PR: o.pr ?? '0', REPO: 'local/local', PR_TITLE: git(['log', '-1', '--format=%s', head], cwd),
+    BASE_SHA: base, HEAD_SHA: head, PR: o.pr ?? '0', REPO: 'local/local', PR_TITLE: o.title ?? git(['log', '-1', '--format=%s', head], cwd),
     PR_REVIEW_BASE: baseDir, PR_REVIEW_PUBLISH: baseDir, PR_REVIEW_OFFLINE: '1', GITHUB_STEP_SUMMARY: '',
   };
   process.stdout.write(execFileSync('node', [join(ENGINE, 'facts.mjs')], { cwd, env, encoding: 'utf8' }));
@@ -78,6 +114,9 @@ async function local(o) {
   } catch {
     process.stdout.write(`\n=== facts.md ===\n(not written: tier ${tier})\n`);
   }
+  let modelOutcome = null;
+  if (o.provider === 'copilot' && tier !== 'none' && !o.findings) modelOutcome = localCopilot({ cwd, tmp, head, base, baseDir, out, o });
+  else if (o.provider && o.provider !== 'copilot') throw new Error('--provider: only copilot runs locally');
   if (o.findings) {
     mkdirSync(out, { recursive: true });
     copyFileSync(o.findings, join(out, 'findings.json'));
@@ -85,8 +124,9 @@ async function local(o) {
     else writeFileSync(join(out, 'summary.md'), '');
     if (o.inline) copyFileSync(o.inline, join(out, 'inline.json'));
   }
-  const outcome = o.findings ? 'success' : tier === 'none' ? 'skipped' : 'failure';
-  await runPublish({ ...env, ACTION_OUTCOME: outcome }, { dryRun: true, showPrivate: o['show-private'], assumePrivateVerified: o['assume-private-verified'] });
+  const outcome = modelOutcome ?? (o.findings ? 'success' : tier === 'none' ? 'skipped' : 'failure');
+  const executionFile = /execution_file=(\S+)/.exec(readFileSync(ghOut, 'utf8'))?.[1];
+  await runPublish({ ...env, ACTION_OUTCOME: outcome, ...(executionFile ? { EXECUTION_FILE: executionFile } : {}) }, { dryRun: true, showPrivate: o['show-private'], assumePrivateVerified: o['assume-private-verified'] });
   process.stdout.write(`\n(local run: tier ${tier}, outcome ${outcome}; material in ${tmp})\n`);
 }
 

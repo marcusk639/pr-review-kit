@@ -1,0 +1,8 @@
+{
+  "name": "pr-review-kit-copilot-cli",
+  "private": true,
+  "description": "The pinned GitHub Copilot CLI for the copilot provider (npm ci --ignore-scripts).",
+  "dependencies": {
+    "@github/copilot": "1.0.114"
+  }
+}

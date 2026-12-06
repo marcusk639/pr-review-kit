@@ -6,7 +6,8 @@ import { activeProject } from './config.mjs';
 const CONF = ['low', 'medium', 'high'];
 export const WORKFLOW_EDITED = 'workflow-edited';
 
-const RATE_RE = /rate.?limit|usage limit/i;
+// Claude Code and Copilot CLI wordings (Copilot: 429s, exhausted premium requests or quota).
+const RATE_RE = /rate.?limit|usage limit|quota exceeded|exceeded your [\w -]{0,40}(quota|allowance|limit)|premium requests?[\w -]{0,40}(exhausted|limit|exceeded)|\bHTTP\/?[\d.]* 429\b|\bstatus(?: code)?:? 429\b|\b429 Too Many Requests/i;
 // Only the tail holds the final result; earlier turns may quote PR code about rate limiting.
 const LOG_TAIL = 4000;
 
@@ -31,7 +32,8 @@ export function completion(state, findingsText, outcome, narrative) {
   if (!isObject(state) || outcome !== 'success' || state.tier === 'none') return { findings: null, reason: null, suppressed: 0 };
   const parsed = validateFindings(findingsText ?? '');
   // No findings from a PR that edits the review workflow: claude-code-action
-  // skipped the model (it runs only the default branch's workflow).
+  // skipped the model (it runs only the default branch's workflow). Facts sets
+  // workflowEdited only for the Claude provider.
   if (!parsed.ok) return { findings: null, reason: state.workflowEdited === true ? WORKFLOW_EDITED : null, suppressed: 0 };
   if (parsed.value.complete !== true || narrative === null) return { findings: null, reason: 'incomplete', suppressed: 0 };
   const rejected = new Set(strings(state.feedback?.rejectedSlugs));

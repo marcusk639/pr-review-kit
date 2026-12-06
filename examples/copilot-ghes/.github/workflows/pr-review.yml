@@ -1,0 +1,79 @@
+# Repo-aware, advisory PR review (pr-review-kit) on GitHub Copilot, for every
+# repository of an organization on GitHub Enterprise Server. Nothing below is
+# per repository: the organization sets these once (Settings -> Secrets and
+# variables -> Actions, organization level) and each repository copies this file
+# and its learning twin unchanged, plus its own .pr-review/ (kitOwner set to the
+# mirror's owner).
+#   vars.PR_REVIEW_RUNNER          runner label (GHES runners are self-hosted)
+#   vars.PR_REVIEW_COPILOT_GHES    "on": the instance's own Copilot provider
+#                                  (GHES 3.22.3+, offline); "off": Copilot on
+#                                  github.com through the enterprise's cloud seats
+#   vars.PR_REVIEW_COPILOT_MODEL   optional; empty = the provider's default
+#   vars.PR_REVIEW_NPM_REGISTRY    optional internal npm mirror for the pinned CLI
+#   vars.PR_REVIEW_PRIVATE_REPO    the owner-only inbox for security findings
+#   secrets.PR_REVIEW_COPILOT_TOKEN  "on": a token for this instance (a service
+#                                  account); "off": a github.com fine-grained PAT
+#                                  with only "Copilot Requests"
+#   secrets.PR_REVIEW_ID_KEY       random 32+ bytes
+#   secrets.PR_REVIEW_ISSUE_TOKEN  Issues read/write on the inbox repository only
+# Replace KIT_OWNER/pr-review-kit with the organization's mirror of the kit and
+# KIT_SHA with a full commit SHA on the mirror's main, the same in every uses:.
+# The kit's actions use actions/checkout, actions/setup-node and
+# actions/upload-artifact at pinned SHAs: those versions must be available on
+# the instance (GitHub Connect, or actions-sync).
+name: PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Skip drafts, forks (their runs get no secrets) and Dependabot (likewise).
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && github.actor != 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ vars.PR_REVIEW_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Facts, then the sandboxed model through Copilot CLI. Gets the Copilot
+      # token and nothing else.
+      - name: Review
+        id: review
+        uses: KIT_OWNER/pr-review-kit/actions/review@KIT_SHA
+        with:
+          provider: copilot
+          copilot_ghes: ${{ vars.PR_REVIEW_COPILOT_GHES }}
+          model: ${{ vars.PR_REVIEW_COPILOT_MODEL }}
+          npm_registry: ${{ vars.PR_REVIEW_NPM_REGISTRY }}
+          copilot_token: ${{ secrets.PR_REVIEW_COPILOT_TOKEN }}
+
+      # Model-free; the only step with the id key and the private-channel token.
+      # Internal and private repositories deliver security findings to the
+      # owner-only inbox (securityChannel private-repo-issue in .pr-review/config.json).
+      - name: Publish
+        if: always()
+        uses: KIT_OWNER/pr-review-kit/actions/publish@KIT_SHA
+        with:
+          trust_sha: ${{ steps.review.outputs.trust_sha }}
+          action_outcome: ${{ steps.review.outputs.outcome }}
+          execution_file: ${{ steps.review.outputs.execution_file }}
+          id_key: ${{ secrets.PR_REVIEW_ID_KEY }}
+          private_repo: ${{ vars.PR_REVIEW_PRIVATE_REPO }}
+          private_issue_token: ${{ secrets.PR_REVIEW_ISSUE_TOKEN }}

@@ -6,20 +6,66 @@ description: >-
   here and passed on to publish. Needs the PR head checked out in the
   workspace (fetch-depth 0, persist-credentials false). Before the model runs,
   the PR head is neutralized: no symlinks, no nested instruction files. The
-  model has no Bash, network, MCP, skill or posting tool, loads no project
-  settings, and writes only under OUT; the publish action posts.
+  model runs on one provider: Claude Code (claude-code-action) or GitHub
+  Copilot CLI. Either way it has no shell, network, MCP, skill or posting
+  tool, loads no project settings or custom instructions, and writes only its
+  output files under OUT; the publish action posts.
 inputs:
+  provider:
+    description: >-
+      Which agent runs the model: "claude" (claude-code-action, needs
+      claude_code_oauth_token) or "copilot" (GitHub Copilot CLI, pinned in
+      engine/copilot-cli; needs copilot_token, or permissions
+      copilot-requests: write on an organization repository).
+    required: false
+    default: claude
   claude_code_oauth_token:
-    description: Claude subscription token (map any secret name to it). Reaches only the claude-code-action step.
-    required: true
+    description: Claude subscription token (map any secret name to it), for provider claude. Reaches only the claude-code-action step.
+    required: false
+    default: ""
+  copilot_token:
+    description: >-
+      For provider copilot: a fine-grained PAT with the Copilot Requests
+      permission (map any secret name to it). Reaches only the Copilot review
+      step. Empty means the workflow's own token, which needs permissions
+      copilot-requests: write (organization repositories with centralized
+      Copilot billing).
+    required: false
+    default: ""
   redact_terms:
     description: Optional secret, newline-separated literals removed from facts.md (and so from anything derived from it). Never given to the model.
     required: false
     default: ""
   model:
-    description: Model alias passed to Claude Code.
+    description: >-
+      Model for the provider. Empty means opus for claude and claude-opus-5.5
+      for copilot (which falls back to Copilot's auto choice, with a warning,
+      when the token cannot use the model).
     required: false
-    default: opus
+    default: ""
+  effort:
+    description: Copilot only, optional reasoning effort (low, medium, high, xhigh, max). Empty is the model's default.
+    required: false
+    default: ""
+  copilot_ghes:
+    description: >-
+      Provider copilot on GitHub Enterprise Server: "on" uses the instance's own
+      Copilot provider (GHES 3.22.3+, set up by its admin with ghe-config
+      app.copilot-proxy.*; offline, nothing reaches GitHub's cloud). The host
+      comes from the runner, copilot_token must be a token for that instance,
+      and model is the admin's model unless named. "off" (default) uses
+      Copilot on github.com, which a GHES enterprise licenses through its
+      cloud account (copilot_token: a github.com PAT).
+    required: false
+    default: "off"
+  npm_registry:
+    description: Provider copilot, optional npm registry URL (an internal mirror) for installing the pinned Copilot CLI; the lockfile's integrity hashes still apply.
+    required: false
+    default: ""
+  timeout_minutes:
+    description: Copilot only, the review model's wall-clock limit (Claude is bounded by its turn cap).
+    required: false
+    default: "20"
   serena:
     description: >-
       "on" adds Serena's four read-only code-navigation tools (e.g. pass
@@ -28,7 +74,7 @@ inputs:
       the trust SHA. Serena runs as an unprivileged user with an empty
       environment, no network and a copy of the tracked source; any failure
       reviews without it, and publish refuses to run if a Serena process
-      survives the review.
+      survives the review. Claude provider only for now.
     required: false
     default: "off"
 outputs:
@@ -40,10 +86,10 @@ outputs:
     value: ${{ steps.facts.outputs.tier }}
   outcome:
     description: The review step's outcome (success, failure, skipped), for publish.
-    value: ${{ steps.review.outcome }}
+    value: ${{ inputs.provider == 'copilot' && steps.review_copilot.outcome || steps.review.outcome }}
   execution_file:
     description: The review step's execution log, for publish's rate-limit detection.
-    value: ${{ steps.review.outputs.execution_file }}
+    value: ${{ inputs.provider == 'copilot' && steps.review_copilot.outputs.execution_file || steps.review.outputs.execution_file }}
 runs:
   using: composite
   steps:
@@ -56,7 +102,9 @@ runs:
       shell: bash
       env:
         TRUST_SHA: ${{ github.event.pull_request.base.sha }}
+        PROVIDER: ${{ inputs.provider }}
       run: |
+        if [ "$PROVIDER" != claude ] && [ "$PROVIDER" != copilot ]; then echo "::error::pr-review: provider must be claude or copilot"; exit 1; fi
         echo "RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
         echo "OUT=$RUNNER_TEMP/pr-review" >> "$GITHUB_ENV"
         echo "STATE_FILE=$RUNNER_TEMP/prstate-snapshot/state.json" >> "$GITHUB_ENV"
@@ -98,6 +146,8 @@ runs:
 
     - name: Neutralize PR head
       shell: bash
+      env:
+        PR_REVIEW_PROVIDER: ${{ inputs.provider }}
       run: node "${{ steps.paths.outputs.kit_root }}/engine/neutralize.mjs" .
 
     - name: Facts
@@ -112,12 +162,14 @@ runs:
         PR_TITLE: ${{ github.event.pull_request.title }}
         PR_REVIEW_BASE: .review-base
         PR_REVIEW_REDACT_TERMS: ${{ inputs.redact_terms }}
+        PR_REVIEW_PROVIDER: ${{ inputs.provider }}
       run: node "${{ steps.paths.outputs.kit_root }}/engine/facts.mjs"
 
     - name: External counterparts
       if: steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
       shell: bash
       env:
+        PR_REVIEW_PROVIDER: ${{ inputs.provider }}
         PR_REVIEW_BASE: .review-base
       run: node "${{ steps.paths.outputs.kit_root }}/engine/externals.mjs"
 
@@ -130,7 +182,7 @@ runs:
     # Outputs are written only after the isolation probes pass; on any failure
     # the review runs without Serena. astral-sh/setup-uv v10.3.2, pinned.
     - name: Set up uv for Serena
-      if: inputs.serena == 'on' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
+      if: inputs.serena == 'on' && inputs.provider != 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
       continue-on-error: true
       uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
       # Nothing from the PR head may steer the install: setup-uv otherwise reads the uv version
@@ -143,7 +195,7 @@ runs:
 
     - name: Serena setup
       id: serena
-      if: inputs.serena == 'on' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
+      if: inputs.serena == 'on' && inputs.provider != 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
       continue-on-error: true
       shell: bash
       env:
@@ -298,7 +350,7 @@ runs:
     # or subagent tool: publish posts inline.json.
     - name: Review
       id: review
-      if: steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
+      if: inputs.provider != 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
       continue-on-error: true
       # Room for the Serena MCP server to start its language servers on a slow
       # runner. Without Serena this only bounds MCP startup; there are no other
@@ -313,7 +365,7 @@ runs:
           Follow ${{ runner.temp }}/pr-review/REVIEW.md, then the project addendum .pr-review/REVIEW.md. OUT=${{ runner.temp }}/pr-review. Base ${{ steps.paths.outputs.trust_sha }}, head ${{ github.event.pull_request.head.sha }}. Ignore the .review-base/, .review-publish/ and *.pr-head paths.
           ${{ steps.serena.outputs.prompt }}${{ inputs.serena == 'on' && steps.serena.outputs.prompt == '' && 'Code navigation (Serena) was enabled for this run but did not start: say "code navigation unavailable" under ## Not reviewed / limits.' || '' }}
         claude_args: >-
-          --model ${{ inputs.model }}
+          --model ${{ inputs.model || 'opus' }}
           --max-turns ${{ steps.facts.outputs.max_turns || 10 }}
           --setting-sources user
           --strict-mcp-config
@@ -321,6 +373,54 @@ runs:
           ${{ steps.serena.outputs.mcp_args }}
           --allowedTools "${{ steps.facts.outputs.extra_allow }}${{ steps.serena.outputs.tools }}Read,Grep,Glob,Write(/${{ runner.temp }}/pr-review/inline.json),Write(/${{ runner.temp }}/pr-review/findings.json),Write(/${{ runner.temp }}/pr-review/summary.md),Edit(/${{ runner.temp }}/pr-review/inline.json),Edit(/${{ runner.temp }}/pr-review/findings.json),Edit(/${{ runner.temp }}/pr-review/summary.md)"
           --disallowedTools "${{ steps.facts.outputs.model_shell != 'on' && 'Bash,' || '' }}MultiEdit,NotebookEdit,WebFetch,WebSearch,Skill,Task,Agent,mcp__github_inline_comment__create_inline_comment,mcp__github_inline_comment,mcp__github_comment,mcp__github_ci,mcp__github_file_ops,mcp__github,Write(/${{ github.workspace }}/**),Edit(/${{ github.workspace }}/**),Write(/${{ steps.paths.outputs.kit_root }}/**),Edit(/${{ steps.paths.outputs.kit_root }}/**),Read(//proc/**),Read(/${{ github.workspace }}/.git/**),Read(./.claude-pr/**),Read(/${{ github.workspace }}/.claude-pr/**),Read(/${{ github.workspace }}/.review-base/**),Read(/${{ github.workspace }}/.review-publish/**),Read(~/.*),Read(~/.*/**),Read(/${{ runner.temp }}/_github_workflow/**),Read(/${{ runner.temp }}/_github_home/**),Read(~/runners/**),Read(~/actions-runner/**),Read(//opt/actions-runner/**),SlashCommand,Read(/${{ runner.temp }}/_runner_file_commands/**),Write(/${{ runner.temp }}/_runner_file_commands/**),Edit(/${{ runner.temp }}/_runner_file_commands/**),Write(/${{ runner.temp }}/prstate-snapshot/**),Edit(/${{ runner.temp }}/prstate-snapshot/**),Write(/${{ runner.temp }}/pr-review/.claude/**),Edit(/${{ runner.temp }}/pr-review/.claude/**)${{ steps.facts.outputs.extra_deny }}"
+
+    # Provider copilot: the CLI pinned by engine/copilot-cli/package-lock.json
+    # (integrity-checked, no install scripts), installed outside the workspace
+    # so no PR-head .npmrc or package.json is read.
+    - name: Install Copilot CLI
+      if: inputs.provider == 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
+      continue-on-error: true
+      shell: bash
+      env:
+        KIT_ROOT: ${{ steps.paths.outputs.kit_root }}
+        REGISTRY: ${{ inputs.npm_registry }}
+      run: |
+        set -euo pipefail
+        if [ -n "$REGISTRY" ] && ! [[ "$REGISTRY" =~ ^https://[A-Za-z0-9.:/_-]+$ ]]; then echo "::error::pr-review: npm_registry must be an https URL"; exit 1; fi
+        dir="$RUNNER_TEMP/copilot-cli"
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        cp "$KIT_ROOT/engine/copilot-cli/package.json" "$KIT_ROOT/engine/copilot-cli/package-lock.json" "$dir/"
+        cd "$dir"
+        npm ci --ignore-scripts --no-audit --no-fund --loglevel=error ${REGISTRY:+--registry "$REGISTRY"}
+
+    # The Copilot sandbox (engine/copilot.mjs): the model works in a read-only
+    # copy of the tracked files (no .git, no trust or publish checkout, no
+    # withheld path), OUT is its one added directory, and only inline.json,
+    # findings.json and summary.md are writable. Only view, glob, grep and the
+    # write tools exist; shell, web, MCP, memory, skills and subagents do not.
+    # No custom instructions, an empty COPILOT_HOME, and a minimal environment
+    # holding only the Copilot token. config.model tools and Serena are not
+    # offered (facts says so). The token reaches only this step.
+    - name: Review (Copilot)
+      id: review_copilot
+      if: inputs.provider == 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'
+      continue-on-error: true
+      shell: bash
+      env:
+        COPILOT_TOKEN: ${{ inputs.copilot_token || github.token }}
+        COPILOT_S2S: ${{ inputs.copilot_token == '' && 'true' || 'false' }}
+        COPILOT_BIN: ${{ runner.temp }}/copilot-cli/node_modules/.bin/copilot
+        COPILOT_MODEL: ${{ inputs.model }}
+        COPILOT_EFFORT: ${{ inputs.effort }}
+        COPILOT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        COPILOT_GHES: ${{ inputs.copilot_ghes }}
+        PR_REVIEW_BASE: .review-base
+        NODE_OPTIONS: ""
+        PR_REVIEW_PROMPT: |
+          Follow ${{ runner.temp }}/pr-review/REVIEW.md, then the project addendum .pr-review/REVIEW.md. OUT=${{ runner.temp }}/pr-review. Base ${{ steps.paths.outputs.trust_sha }}, head ${{ github.event.pull_request.head.sha }}. Your working directory is the repository root: a read-only copy of the PR head's tracked files, with no .git.
+          ${{ inputs.serena == 'on' && 'Code navigation (Serena) was enabled for this run but is not available with the Copilot provider: say "code navigation unavailable" under ## Not reviewed / limits.' || '' }}
+      run: node "${{ steps.paths.outputs.kit_root }}/engine/copilot.mjs" review
 
     # No serena-runner process may outlive the review: one could tamper with the
     # publish checkout or /tmp before the secret-bearing publish step. Publish

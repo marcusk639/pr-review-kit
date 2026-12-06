@@ -22,6 +22,8 @@ export const DEFAULTS = Object.freeze({
   visibility: 'public',
   securityChannel: null,
   workflowPath: '.github/workflows/pr-review.yml',
+  // Owner of the kit repository the workflows pin (a mirror on GitHub Enterprise Server: e.g. the org's own).
+  kitOwner: 'marcusk639',
   learnWorkflowPath: '.github/workflows/pr-review-learn.yml',
   packages: [],
   knowledge: ['checklist.md', 'conventions.md', 'false-positives.md'],
@@ -90,6 +92,7 @@ const SCHEMA = obj({
   visibility: oneOf('public', 'private'),
   securityChannel: oneOf('advisory', 'private-repo-issue', 'none'),
   workflowPath: str,
+  kitOwner: custom((v, d, path, errors) => (typeof v === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(v) ? v : (errors.push('kitOwner must be a GitHub user or organization name'), d))),
   learnWorkflowPath: str,
   packages: strList,
   knowledge: strList,

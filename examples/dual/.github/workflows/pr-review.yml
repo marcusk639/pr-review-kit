@@ -1,0 +1,91 @@
+# Repo-aware, advisory PR review (pr-review-kit). Comments only: never
+# approves, never blocks, never a required check. The engine, the model's
+# sandbox and publishing live in the kit, pinned below by full commit SHA (the
+# same in both kit `uses:` lines; move both together and run the kit's
+# `bin/pr-review.mjs validate`). This repository's project (config, knowledge)
+# is .pr-review/, read from each PR's base commit.
+#
+# The model runs on Claude Code or on GitHub Copilot, picked per run by a
+# repository or organization variable; nothing in this file changes to switch.
+#   vars.PR_REVIEW_PROVIDER        claude (default) or copilot
+#   vars.PR_REVIEW_MODEL           optional; empty = the provider's default
+#                                  (claude: opus; copilot: claude-opus-5.5, or
+#                                  the instance's model with copilot_ghes on)
+#   vars.PR_REVIEW_RUNNER          optional runner label (self-hosted on GHES)
+#   vars.PR_REVIEW_COPILOT_GHES    copilot on GitHub Enterprise Server: "on" uses
+#                                  the instance's own Copilot provider (offline)
+#   vars.PR_REVIEW_NPM_REGISTRY    copilot: optional internal npm mirror
+#   vars.PR_REVIEW_PRIVATE_REPO    the owner-only inbox for security findings
+#   secrets.CLAUDE_CODE_OAUTH_TOKEN   claude: the Claude subscription token
+#   secrets.PR_REVIEW_COPILOT_TOKEN   copilot: a github.com fine-grained PAT with
+#                                  only "Copilot Requests" (or, with copilot_ghes
+#                                  on, a token for the instance)
+#   secrets.PR_REVIEW_ID_KEY, secrets.PR_REVIEW_ISSUE_TOKEN   publish (below)
+# Each token reaches only its own provider's step; validate requires both
+# tokens when the provider is an expression, and both sandboxes in the pinned
+# kit. Replace KIT_SHA with a full kit commit SHA (the same in both uses:); on
+# GitHub Enterprise Server, point them at the organization's kit mirror and set
+# kitOwner in .pr-review/config.json.
+name: PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    branches: [main]
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Only PRs into main, so the trust SHA is always a main commit. Skipped for
+    # drafts, and for fork and Dependabot PRs, whose pull_request runs get no
+    # secrets, so publish could not post anyway.
+    if: >-
+      ${{ github.base_ref == 'main'
+      && !github.event.pull_request.draft
+      && github.actor != 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ vars.PR_REVIEW_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      # claude-code-action gets its app token through OIDC; unused by copilot.
+      id-token: write
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Facts, then the sandboxed model on the chosen provider.
+      - name: Review
+        id: review
+        uses: marcusk639/pr-review-kit/actions/review@KIT_SHA
+        with:
+          provider: ${{ vars.PR_REVIEW_PROVIDER || 'claude' }}
+          model: ${{ vars.PR_REVIEW_MODEL }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          copilot_token: ${{ secrets.PR_REVIEW_COPILOT_TOKEN }}
+          copilot_ghes: ${{ vars.PR_REVIEW_COPILOT_GHES }}
+          npm_registry: ${{ vars.PR_REVIEW_NPM_REGISTRY }}
+
+      # Model-free; the only step with the ledger id key and the private-channel
+      # token. This repository is private, so security findings go to the
+      # owner-only inbox repository named by the PR_REVIEW_PRIVATE_REPO
+      # variable (fine-grained PAT: Issues read/write on the inbox repo only).
+      - name: Publish
+        if: always()
+        uses: marcusk639/pr-review-kit/actions/publish@KIT_SHA
+        with:
+          trust_sha: ${{ steps.review.outputs.trust_sha }}
+          action_outcome: ${{ steps.review.outputs.outcome }}
+          execution_file: ${{ steps.review.outputs.execution_file }}
+          id_key: ${{ secrets.PR_REVIEW_ID_KEY }}
+          private_repo: ${{ vars.PR_REVIEW_PRIVATE_REPO }}
+          private_issue_token: ${{ secrets.PR_REVIEW_ISSUE_TOKEN }}

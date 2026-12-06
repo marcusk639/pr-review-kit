@@ -1,11 +1,16 @@
 import { SUMMARY_MARKER } from './markers.mjs';
 
-const API = 'https://api.github.com';
+// GitHub Enterprise Server runners set GITHUB_API_URL (https://<host>/api/v3);
+// anything that is not an https URL falls back to github.com.
+export function apiBase(env = process.env) {
+  const url = String(env.GITHUB_API_URL ?? '').replace(/\/+$/, '');
+  return /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~/-]*)?$/.test(url) ? url : 'https://api.github.com';
+}
 const BOT_LOGIN = 'github-actions[bot]';
 
 // Errors carry only method, status and path; never the token or any body text.
 export async function ghRequest(method, path, body, token = process.env.GH_TOKEN) {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method,
     headers: {
       Accept: 'application/vnd.github+json',
@@ -32,7 +37,8 @@ export async function ghRequest(method, path, body, token = process.env.GH_TOKEN
 
 export function nextPath(link) {
   const m = /<([^>]+)>\s*;\s*rel="next"/.exec(String(link ?? ''));
-  return m && m[1].startsWith(`${API}/`) ? m[1].slice(API.length) : null;
+  const api = apiBase();
+  return m && m[1].startsWith(`${api}/`) ? m[1].slice(api.length) : null;
 }
 
 async function paginate(path) {

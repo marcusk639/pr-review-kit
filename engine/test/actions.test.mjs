@@ -58,8 +58,9 @@ test('the base checkout path is cleared before the base checkout, which persists
   }
 });
 
-test('the model runs only when facts chose a tier, and never fails the action', () => {
-  assert.match(review, /- name: Review\n\s+id: review\n\s+if: steps\.facts\.outputs\.tier != '' && steps\.facts\.outputs\.tier != 'none'\n\s+continue-on-error: true/);
+test('the model runs only when facts chose a tier, on the chosen provider, and never fails the action', () => {
+  assert.match(review, /- name: Review\n\s+id: review\n\s+if: inputs\.provider != 'copilot' && steps\.facts\.outputs\.tier != '' && steps\.facts\.outputs\.tier != 'none'\n\s+continue-on-error: true/);
+  assert.match(review, /- name: Review \(Copilot\)\n\s+id: review_copilot\n\s+if: inputs\.provider == 'copilot' && steps\.facts\.outputs\.tier != '' && steps\.facts\.outputs\.tier != 'none'\n\s+continue-on-error: true/);
 });
 
 test('the model loads no project settings, no MCP servers and no hooks', () => {

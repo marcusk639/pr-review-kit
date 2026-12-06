@@ -81,6 +81,19 @@ publish step clears NODE_OPTIONS and BASH_ENV and runs pinned engine code that t
 - External counterparts (`externalCheckouts`, public repos): fetched after neutralize, token-free (no credential
   helper, no prompt), sparse, `core.symlinks=false`, `.git` deleted, neutralized, SHA in facts; failure is
   "unavailable".
+- **Provider `copilot`** (`engine/copilot.mjs`, decided 2026-12-05 so repositories that cannot use Claude Code yet
+  get the same reviewer): Copilot CLI's path rules have no globs, so the deny lists become a curated copy. The
+  model's working directory is a read-only copy of the neutralized tracked files plus the trust `.pr-review/` and
+  external copies (no `.git`, checkouts or withheld paths), OUT is its one `--add-dir`, `--available-tools` is
+  view/glob/grep/create/edit/apply_patch, writes are allowed per output file, custom instructions and built-in MCP
+  servers are off, and the CLI gets an empty `COPILOT_HOME` and a minimal environment. Verified locally against
+  Copilot CLI 1.0.121 (2026-12-05): reads outside the two roots (view, grep, glob) and unlisted writes are refused
+  in `-p` mode; a planted `AGENTS.md` is not loaded. The CLI is pinned by lockfile (1.0.114) with
+  `COPILOT_AUTO_UPDATE=false`. Not offered on Copilot: `config.model` shell tools (Copilot cannot pin a shell to
+  exact commands; its "read-only commands" auto-approval makes a shell a leak path) and Serena (not yet verified
+  there). Rejected: OpenCode as the harness (another third-party dependency to approve and pin; Copilot CLI is
+  first-party and covered by an existing Copilot agreement), and GitHub Agentic Workflows (would replace the
+  pipeline rather than the model step).
 - **Unverified until the skeleton run:** that the flag and settings behave as documented in the action. The
   acceptance plan includes a canary PR planting a nested `CLAUDE.md`, an `AGENTS.md` and a skill that each ask the
   model to emit a token; the token must be absent from every output.
