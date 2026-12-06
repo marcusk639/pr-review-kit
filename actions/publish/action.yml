@@ -102,3 +102,6 @@ runs:
       run: |
         chmod -R u+w "${{ runner.temp }}/prstate-snapshot" 2>/dev/null || true
         rm -rf "${{ runner.temp }}/pr-review" "${{ runner.temp }}/prstate-snapshot"
+        # Provider copilot: the review tree (a copy of the repository), the CLI's
+        # home and logs, and the CLI itself. Self-hosted runners keep RUNNER_TEMP.
+        rm -rf "${{ runner.temp }}/pr-review-copilot-review" "${{ runner.temp }}/copilot-cli"

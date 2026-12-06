@@ -1,0 +1,62 @@
+# Feedback learning for the PR reviewer (pr-review-kit) on GitHub Copilot: as
+# examples/consumer, with provider copilot (token options as in pr-review.yml). Weekly, it reads
+# maintainers' 👍/👎 and replies on the reviewer's comments and proposes memory
+# changes as ONE learning PR to merge, edit or close. Memory reaches the
+# reviewer only through that PR. Replace KIT_SHA as in pr-review.yml.
+# Needs Settings → Actions → "Allow GitHub Actions to create and approve pull
+# requests" for the propose job's token.
+name: PR Review learning
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: pr-review-learning
+  cancel-in-progress: false
+
+jobs:
+  # Holds the Copilot token, never a write token.
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Learn
+        uses: marcusk639/pr-review-kit/actions/learn@KIT_SHA
+        with:
+          provider: copilot
+          # Under the job's timeout-minutes, so a slow model still leaves time
+          # for deterministic distillation, the upload and the propose job.
+          timeout_minutes: 10
+          copilot_token: ${{ secrets.COPILOT_TOKEN }}
+
+  # Model-free; the only job with a write token.
+  propose:
+    needs: learn
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Propose
+        uses: marcusk639/pr-review-kit/actions/propose@KIT_SHA

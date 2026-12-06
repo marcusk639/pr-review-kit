@@ -111,7 +111,8 @@ Secrets map to kit inputs by **role**; the secret's name is yours:
 
 | Input                     | Action        | Repos                                                                                               |
 | ------------------------- | ------------- | --------------------------------------------------------------------------------------------------- |
-| `claude_code_oauth_token` | review, learn | all (e.g. `${{ secrets.FIRM_CLAUDE_CODE_OAUTH_TOKEN }}`)                                            |
+| `claude_code_oauth_token` | review, learn | provider `claude` (e.g. `${{ secrets.FIRM_CLAUDE_CODE_OAUTH_TOKEN }}`)                              |
+| `copilot_token`           | review, learn | provider `copilot`: fine-grained PAT, "Copilot Requests" only (or omit it: see below)               |
 | `id_key`                  | publish       | all with a private channel (HMAC key for opaque ledger ids)                                         |
 | `advisory_token`          | publish       | `advisory`: fine-grained PAT, "Repository security advisories: read and write" on this repo         |
 | `private_issue_token`     | publish       | `private-repo-issue`: fine-grained PAT, Issues read/write on the inbox repo only                    |
@@ -130,7 +131,28 @@ on any other ref (a dispatch from another branch must not bring its own trust se
 entries are knowledge-file names or globs relative to `.pr-review/` (e.g. `maps/**`); anything else is a config
 error.
 
-Serena code navigation (optional): pass `serena: ${{ vars.PR_REVIEW_SERENA }}` to the review action and commit
+GitHub Copilot instead of Claude Code: copy `examples/copilot/.github/workflows/` instead (only the review and
+learn steps differ: `provider: copilot` and `copilot_token`, and no `id-token: write`). The token is either a
+fine-grained PAT owned by a user with a Copilot plan, with only the "Copilot Requests" account permission, or,
+in an organization repository with centralized Copilot billing, nothing: drop `copilot_token` and add
+`copilot-requests: write` under the job's `permissions` (`validate` requires one of the two). `model` defaults to
+`claude-opus-5.5`; `effort` and `timeout_minutes` are optional. `config.model` tools and Serena are not offered on
+Copilot. Switching back is the same one-input change; `.pr-review/` stays as it is. See
+[how-it-works 5.5](how-it-works.md#55-providers-claude-code-and-github-copilot).
+
+Both providers from one workflow: copy `examples/dual/.github/workflows/pr-review.yml`. The provider comes from
+`vars.PR_REVIEW_PROVIDER` (`claude` by default, or `copilot`) and the model from `vars.PR_REVIEW_MODEL`; the step
+gets both tokens and each reaches only its own provider's step. Switching is a variable change, no PR. `validate`
+then requires both tokens (for Copilot, `copilot-requests: write` also counts) and checks that the pinned kit
+carries both sandboxes. A Copilot learn job may hold `copilot-requests: write`; no other write permission.
+
+GitHub Enterprise Server organization: copy `examples/copilot-ghes/.github/workflows/` unchanged into each
+repository and set `kitOwner` in `.pr-review/config.json` to the owner of the organization's kit mirror (with
+`visibility: private` and `securityChannel: private-repo-issue` for internal repositories). The workflows read the
+runner label, the Copilot mode, model, npm mirror, inbox and tokens from organization variables and secrets
+(listed at the top of the file); the organization sets them once ([runbook E](runbook.md#e-github-enterprise-server-organization)).
+
+Serena code navigation (optional, provider `claude`): pass `serena: ${{ vars.PR_REVIEW_SERENA }}` to the review action and commit
 `.pr-review/serena/` (`project.yml` read-only with exactly the four lookup `fixed_tools`, `serena_config.yml`, and
 one `prompt_templates/*.yml` overriding `connection_prompt`). `validate` checks that config; recovery-platform's is
 a working example. Set the repository variable to `on` to enable it.

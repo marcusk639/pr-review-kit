@@ -94,8 +94,10 @@ async function runChecks({ files, repoRoot, baseSha, headSha, title, baseDir, pr
 // claude-code-action runs the model only when the PR's copy of the workflow
 // is identical to the default branch's (its own workflow validation), so a PR
 // that edits the review workflow, or adds it, is not reviewed. Publish uses
-// this to say so instead of reporting a failed review.
+// this to say so instead of reporting a failed review. Claude provider only:
+// the Copilot provider has no such check.
 export const workflowEdited = (base, head) => base == null || head == null || base !== head;
+export const tracksWorkflowEdit = (provider) => provider !== 'copilot';
 
 let tierWritten = false;
 const NO_TOOLS = { shell: 'off', allow: '' };
@@ -177,6 +179,16 @@ function githubDeps(env) {
 }
 
 // The project from the base checkout, or null (then: tier none, no review).
+// The Copilot provider gives the model no shell (its permission rules cannot
+// limit a shell to the exact gh and reply commands), so config.model's opt-in
+// tools are off there; facts.md's Shell line says why (modelToolsWithheld).
+export function forProvider(project, provider) {
+  if (provider !== 'copilot') return project;
+  const { model } = project.config;
+  if (model.ghRead || model.reply) process.stdout.write('facts: config.model tools (gh read, reply) are not available with the copilot provider\n');
+  return { ...project, modelToolsWithheld: Boolean(model.ghRead || model.reply), config: { ...project.config, model: { ...model, ghRead: false, reply: false } } };
+}
+
 export async function prepareProject(baseDir) {
   const dir = join(baseDir, PROJECT_SUBDIR);
   if (!existsSync(join(dir, 'config.json'))) return { project: null, why: 'no .pr-review/config.json on the base branch yet' };
@@ -198,11 +210,12 @@ async function main() {
     return tierOutput('none', 0);
   }
   const baseDir = resolve(env.PR_REVIEW_BASE || '.review-base');
-  const { project, why } = await prepareProject(baseDir);
-  if (!project) {
-    process.stdout.write(`pr-review: ${redact(why)}; review skipped\n`);
+  const prepared = await prepareProject(baseDir);
+  if (!prepared.project) {
+    process.stdout.write(`pr-review: ${redact(prepared.why)}; review skipped\n`);
     return tierOutput('none', 0);
   }
+  const project = forProvider(prepared.project, env.PR_REVIEW_PROVIDER);
   setActiveProject(project);
   const deps = githubDeps(env);
   const { out } = run;
@@ -236,7 +249,7 @@ async function main() {
     const repoRoot = process.cwd();
     const { files: prFiles, hunkRanges } = readPrDiff(BASE_SHA, HEAD_SHA, repoRoot);
     state.hunkRanges = hunkRanges;
-    state.workflowEdited = workflowEdited(readOr(join(baseDir, project.config.workflowPath)), readAt(HEAD_SHA, project.config.workflowPath, repoRoot));
+    if (tracksWorkflowEdit(env.PR_REVIEW_PROVIDER)) state.workflowEdited = workflowEdited(readOr(join(baseDir, project.config.workflowPath)), readAt(HEAD_SHA, project.config.workflowPath, repoRoot));
     const paths = [...new Set(prFiles.flatMap((f) => [f.oldFile, f.file]).filter(Boolean))];
     state.changedFiles = paths.slice(0, MAX_CHANGED);
     setKnownPaths(paths);

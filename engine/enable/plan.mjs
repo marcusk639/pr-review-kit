@@ -39,7 +39,7 @@ const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
 // Kit inputs that carry secrets, and the variable input; read from the
 // consumer's own workflows so a renamed secret (FIRM_CLAUDE_CODE_OAUTH_TOKEN)
 // needs no flag.
-const SECRET_INPUTS = ['claude_code_oauth_token', 'id_key', 'advisory_token', 'private_issue_token', 'redact_terms'];
+const SECRET_INPUTS = ['claude_code_oauth_token', 'copilot_token', 'id_key', 'advisory_token', 'private_issue_token', 'redact_terms'];
 const VAR_INPUTS = ['private_repo'];
 
 export function wiringFrom(texts) {

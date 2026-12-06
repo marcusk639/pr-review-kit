@@ -19,7 +19,7 @@ const stepText = (yml, name) => {
 };
 const setup = stepText(action, 'Serena setup');
 const review = stepText(action, 'Review');
-const GATE = "if: inputs.serena == 'on' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'";
+const GATE = "if: inputs.serena == 'on' && inputs.provider != 'copilot' && steps.facts.outputs.tier != '' && steps.facts.outputs.tier != 'none'";
 const TOOLS = ['find_symbol', 'find_referencing_symbols', 'get_symbols_overview', 'search_for_pattern'];
 const at = (needle, text = setup) => {
   const i = text.indexOf(needle);

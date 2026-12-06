@@ -38,13 +38,16 @@ Section 11 is the index of every `.mjs` file; jump there when you need to know w
 
 **[SPEC]**
 
-- An **advisory** pull-request reviewer built on `anthropics/claude-code-action@v1`. It comments; it never
-  approves, requests changes, or blocks a merge, and it is never a required check.
+- An **advisory** pull-request reviewer. The model runs on one of two providers, chosen per consumer with the
+  review action's `provider` input: Claude Code (`anthropics/claude-code-action@v1`, the default) or GitHub
+  Copilot CLI (section 5.5). It comments; it never approves, requests changes, or blocks a merge, and it is never a
+  required check.
 - The **engine** (this repository, `marcusk639/pr-review-kit`) is shared. Each **consumer** repository keeps its
   own project knowledge in a root `.pr-review/` directory and two workflow files.
 - Consumers pin the kit by **full 40-character commit SHA** in every `uses:` line. A tag or branch would let the
   engine change under them.
-- Runtime: Node 22 built-ins only. Nothing is installed when the actions run.
+- Runtime: Node 22 built-ins only. Nothing is installed when the actions run, except the pinned Copilot CLI with
+  provider `copilot` (from `engine/copilot-cli/package-lock.json`, integrity-checked, no install scripts).
 - Current consumers: rag-system, doc-classifier, software-dev-team, karbon-dashboards, cpa-consulting,
   claude-config, and recovery-platform (which also turns on every opt-in capability in section 5.4).
 
@@ -283,7 +286,8 @@ turns one off.
 ### 5.1 Sandbox
 
 **[SPEC]**
-The `Review` step runs claude-code-action (pinned by SHA) with:
+With provider `claude` (the default) the `Review` step runs claude-code-action (pinned by SHA) with the settings
+below. Provider `copilot` reaches the same guarantees differently (5.5).
 
 | Setting                  | Effect                                                                                                                                                                                                                                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -357,13 +361,90 @@ Every one is off by default; a project turns it on in its trusted config (or, fo
 | gh read         | `model.ghRead: true`                             | `Bash(gh pr diff:*)` and `Bash(gh pr view:*)`, nothing else. Not allowed with `withheld` paths (the diff would show them)                                                                                                                                                                                                                                                    |
 | Reply           | `model.reply: true`                              | `Bash(node <kit>/engine/reply.mjs)` and `Write`/`Edit` of `OUT/reply.md`. One comment per run, refused unless it starts `pr-review:` and names no secret, security slug or file, withheld path, or (while the ledger has a security entry) any file. Publish re-checks it against the final findings and prior security files and deletes it if it leaks (`reply-guard.mjs`) |
 | Serena          | action input `serena: on` + `.pr-review/serena/` | Four read-only lookups through an MCP server run as `serena-runner`: empty environment, no network (iptables), a root-owned copy of tracked files minus `serena.exclude` and `withheld`; isolation probes before any output; publish refuses if a process survives                                                                                                           |
-| Reference files | `referenceFiles: [globs]`                        | Matching files at the trust SHA are copied to `OUT/reference/` (`.ref`, `.claude` → `dot-claude`) and listed in `facts.md` as data                                                                                                                                                                                                                                           |
+| Reference files | `referenceFiles: [globs]`                        | Matching files at the trust SHA are copied to `OUT/reference/` (`.ref`; `.claude`, `.github`, `.agents`, `.copilot`, `.gemini` → `dot-*`) and listed in `facts.md` as data                                                                                                                                                                                                   |
 
 **[NOTE]**
 The reply is the one exception to "the model never posts". It goes through kit code from the pinned action path,
 which reads the project from the trust checkout, the body only from `OUT/reply.md` (never a symlink), and the
 target only from the event file, so the model cannot post a file it names. recovery-platform asked for it; other
 projects should leave it off unless maintainers ask the reviewer questions in PR comments.
+
+### 5.5 Providers: Claude Code and GitHub Copilot
+
+**[SPEC]**
+Everything outside the model step is the same for both providers: facts, the trust SHA, neutralize, the OUT
+files, `REVIEW.md`, publish, the security channels and the learning loop. A consumer switches with one input on the
+review (and learn) action; `.pr-review/` and the learned memory do not change. The input may be one expression
+(`provider: ${{ vars.PR_REVIEW_PROVIDER || 'claude' }}`, `examples/dual/`): the workflow then passes both tokens,
+and `validate` requires both (for Copilot, `copilot-requests: write` also counts) and checks the pinned kit for
+both sandboxes.
+
+| Input              | Provider `claude` (default)                    | Provider `copilot`                                                                                                           |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Token              | `claude_code_oauth_token`                      | `copilot_token` (fine-grained PAT, "Copilot Requests" only), or empty plus `permissions: copilot-requests: write` (org repos) |
+| `model`            | empty → `opus`                                 | empty → `claude-opus-5.5`; when the token cannot use it, one retry with Copilot's `auto` and a warning                       |
+| Budget             | `--max-turns` from the tier                    | `timeout_minutes` (default 20); optional `effort`                                                                            |
+| `config.model`     | gh read and reply as configured (5.4)          | off; facts says "Shell: none" (Copilot's shell rules cannot pin a shell to exact commands)                                   |
+| Serena             | `serena: on` (5.4)                             | not offered; the prompt asks the model to note "code navigation unavailable"                                                 |
+| Workflow-edit skip | claude-code-action skips a PR that edits it    | none (the run reviews it; the kit-pin self-edit fact still applies)                                                          |
+| GitHub Enterprise Server | not supported                            | `copilot_ghes: on` (the instance's own Copilot provider) or `off` (Copilot on github.com through the enterprise's cloud seats) |
+
+Copilot CLI's path rules match exact paths, not globs, so the Claude deny lists cannot be carried over.
+`engine/copilot.mjs` builds the sandbox from a curated copy instead:
+
+| Control                                       | Effect                                                                                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Working directory = review tree               | `RUNNER_TEMP/pr-review-copilot-review/tree`: a read-only copy of the PR head's tracked files after neutralize, the trust `.pr-review/` and the external copies. No `.git`, `.review-base`, `.review-publish`, `.claude-pr`, withheld path or symlink |
+| `--add-dir=OUT`                               | The only other directory the CLI may read. A non-interactive run refuses every read outside the two roots (checked by hand against 1.0.121: `view` and `grep` refused, `glob` matched nothing; `copilot-live.test.mjs` re-checks with the pinned CLI) |
+| `--available-tools=view,glob,grep,create,edit,apply_patch` | The only tools the model is told about: no shell, web, MCP, memory, skill, subagent or `ask_user` tool                                         |
+| `--allow-tool=write(<OUT>/<file>)`            | One rule per output file (`inline.json`, `findings.json`, `summary.md`; distill: `proposals.json`). Every other write is refused (no interactive approval)      |
+| `--deny-tool=shell,url,memory`                | Belt and braces, in case a CLI version exposes one of them                                                                                                   |
+| `--no-custom-instructions`                    | No `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.github/instructions/`, `.claude/rules/` (the tree holds them only as `*.pr-head` anyway) |
+| `--disable-builtin-mcps`, `--disallow-temp-dir`, `--no-bash-env`, `--no-experimental` | No GitHub MCP server, no system temp dir, no `BASH_ENV`, no experimental tools                                           |
+| Environment                                   | Only `PATH`, a fresh `HOME` and `COPILOT_HOME`, `COPILOT_AUTO_UPDATE=false` (the pinned CLI, never a newer cached one), `NO_COLOR`, `LANG` and the Copilot token (`S2STOKENS=true` for the workflow token; the `COPILOT_PROVIDER_GHES_*` and `COPILOT_OFFLINE` variables with `copilot_ghes: on`). No runner or OIDC token; no repository-write credential when `copilot_token` is a PAT (see the note below for the workflow token) |
+| Wall clock                                    | The CLI is killed after `timeout_minutes`; the step fails and publish reports "review did not complete"                                                      |
+
+OUT is an `--add-dir`, and Copilot loads skills and agents from `.github/`, `.agents/` and `.claude/` under an
+added directory, so nothing in OUT may carry those names: reference copies rename them `dot-*` (5.4), and the
+model can write only its output files.
+
+**[NOTE]**
+With an empty `copilot_token` the workflow's own `github.token` pays for the model, and that token also carries
+the job's `pull-requests: write`. It sits only in the CLI's environment; the model has no shell or URL tool, and
+path checks keep it out of `/proc`. A PAT keeps the stronger property that the model process holds no
+repository-write credential. Prefer the PAT where the organization's Copilot policy allows it.
+
+**[SPEC] GitHub Enterprise Server.** The engine reads `GITHUB_API_URL` and `GITHUB_SERVER_URL`, so every API call
+and external checkout goes to the instance. Two ways to pay for the model:
+
+- `copilot_ghes: off`: Copilot on github.com. The enterprise's cloud account assigns the seat; `copilot_token` is a
+  github.com fine-grained PAT with only "Copilot Requests", and the runner must reach GitHub's Copilot API.
+- `copilot_ghes: on`: the instance's own provider (GHES 3.22.3+, technical preview before that). The admin points
+  it at a model endpoint once (`ghe-config app.copilot-proxy.*`, e.g. an Azure OpenAI deployment). The CLI runs with
+  `COPILOT_PROVIDER_GHES_HOST` (from `GITHUB_SERVER_URL`), `COPILOT_PROVIDER_GHES_TOKEN` (`copilot_token`, a token
+  for the instance) and `COPILOT_OFFLINE=true`: nothing reaches GitHub's cloud. The model is the admin's unless
+  `model` names one, and there is no `auto` fallback.
+
+Also on GHES: the kit is mirrored into the instance (set `kitOwner` in `.pr-review/config.json`; validate accepts
+only that owner's kit), runners are self-hosted (publish and learn delete the Copilot tree, home and CLI), the
+pinned CLI can come from an internal mirror (`npm_registry`; integrity hashes still apply), and external
+counterparts must be fetchable without a token. Whether `github.token` works as `COPILOT_PROVIDER_GHES_TOKEN` is
+unverified; the examples use a service account's token. `examples/copilot-ghes/` takes every setting from
+organization variables and secrets, so each repository copies it unchanged.
+
+**[NOTE]**
+A PR's own copy of the workflow runs on `pull_request`, so a writer who edits it (the kit pin, `model`, a new
+step) changes that run. claude-code-action refuses such a run; Copilot has no equivalent, so the kit relies on what
+it already does: the High self-edit fact on any change to the workflow or the kit pin, and the rule that only
+writers' same-repository PRs get secrets. A writer could misuse those secrets through a workflow edit with either
+provider; branch protection and review of workflow changes are the control.
+
+**[NOTE]**
+Quality: the model can be the same family as on Claude Code (Copilot serves Claude models), and the kit already
+does the work a weaker harness would struggle with: facts, the diff and the PR context are precomputed, the
+model is read-only and only writes JSON, and model-free code posts. Copilot may cap the prompt below a model's own
+context window; the tiers and the diff cap keep a run small. Check a provider against past PRs with
+`bin/pr-review.mjs local --provider copilot` (section 10) before relying on it.
 
 ---
 
@@ -484,9 +565,13 @@ only in the publish step.
 `engine/neutralize.mjs` runs after the knowledge restore and **before facts**:
 
 - Every symlink becomes a plain placeholder file.
-- `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` at any depth, nested `.claude/` directories, search-tool control
-  files (`.ignore`, `.rgignore`, `.gitignore`, `.ripgreprc`), `.mcp.json`, `.claude.json`, and git control files
-  (`.gitconfig`, `.gitattributes`, `.gitmodules`, `.config/git/`) are renamed `*.pr-head`.
+- `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` and `.claude.json` at any depth, nested `.claude/`
+  directories, search-tool control files (`.ignore`, `.rgignore`, `.gitignore`, `.ripgreprc`) and git control
+  files (`.gitconfig`, `.gitattributes`, `.gitmodules`, `.config/git/`) are renamed `*.pr-head`.
+- With provider `copilot` also: `GEMINI.md`, `copilot-instructions.md` and `lsp.json` at any depth, nested
+  `.agents/`, `.copilot/` and `.gemini/` directories, the directories under `.github/` that Copilot loads
+  (`instructions`, `agents`, `skills`, `prompts`, `chatmodes`, `hooks`, `copilot`; never `workflows`), and
+  `mcp.json` under `.github/` and `.vscode/`. Claude consumers keep reading those as plain files.
 - The root `.claude/settings*.json` are removed (claude-code-action restores `.claude/` from the base branch).
 - The model reads their **changes** from `OUT/pr.diff`, as content to review, not instructions.
 
@@ -638,6 +723,7 @@ recovery-platform's original reviewer wherever it had a setting.
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `node <kit>/bin/pr-review.mjs validate`                        | From a consumer root: checks `.pr-review/` and both workflows keep the properties the engine relies on (pins, permissions, secret placement, channel)    |
 | `node <kit>/bin/pr-review.mjs local --base <sha> --head <sha>` | Facts against the local repo (offline), then publish in **dry-run** mode: prints what it would post                                                      |
+| `... local --base <sha> --head <sha> --provider copilot [--model m]` | Also runs the review model through Copilot CLI (5.5) in a throwaway clone of the head (token: `COPILOT_TOKEN`, else `gh auth token`). Replay past PRs this way to compare a provider with the reviews they had |
 | `node <kit>/bin/pr-review.mjs learn --repo owner/name`         | The learning pipeline without the model or a PR: prints candidates and the proposed bundle                                                               |
 | `node bin/enable-repo.mjs --repo owner/name [--apply]`         | Enables a consumer on GitHub with `gh`: `preflight`, `inbox`, `secrets`, `settings` (default), `merge`, `test-pr` (opt-in). **Dry run unless `--apply`** |
 
@@ -675,6 +761,7 @@ recovery-platform's original reviewer wherever it had a setting.
 | `engine/validate.mjs`    | Consumer self-check behind `pr-review.mjs validate`                                                                             |
 | `engine/reply.mjs`       | Entry (opt-in). The model's one reply per run; loads the project from the trust checkout                                        |
 | `engine/serena-prep.mjs` | Entry (opt-in). Serena's source-copy file list and language-server warmup files                                                 |
+| `engine/copilot.mjs`     | Entry (provider `copilot`). Builds the review or distill tree and runs the pinned Copilot CLI in its sandbox (5.5)                |
 
 ### 11.3 `engine/learn/` (learning pipeline)
 
@@ -871,6 +958,7 @@ Fix: push again or re-run the job later; the prior ledger is kept. Raise `tiers.
 
 | Version | Date       | Change                                                                                                                                                                       |
 | ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1.3.0   | 2026-12-05 | Provider `copilot` (5.5): the review and distill models can run on GitHub Copilot CLI; neutralize and reference copies cover Copilot's config files; `local --provider copilot` |
 | 1.2.0   | 2026-10-30 | A PR that edits the review workflow is reported as not reviewed (claude-code-action skips it), not as a failed review                                                        |
 | 1.1.0   | 2026-10-30 | Opt-in capabilities (5.4) ported from recovery-platform: suggestions and Medium inline, gh read, reply, Serena, reference files; the lost-comments notice names `inline.max` |
 | 1.0.0   | 2026-10-27 | First version: pipeline, security model, learning loop, file index                                                                                                           |

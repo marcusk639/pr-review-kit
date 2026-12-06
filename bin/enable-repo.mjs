@@ -78,6 +78,7 @@ function askHidden(question) {
 
 const HINTS = {
   claude_code_oauth_token: 'Claude subscription token (`claude setup-token`, signed in to the account this repo should bill)',
+  copilot_token: 'fine-grained PAT owned by a user with a Copilot plan: "Copilot Requests" account permission, nothing else (or leave copilot_token out and grant copilot-requests: write)',
   advisory_token: 'fine-grained PAT: this repository only, "Repository security advisories: Read and write", nothing else',
   private_issue_token: 'fine-grained PAT: the inbox repository only, "Issues: Read and write", nothing else',
 };

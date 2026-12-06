@@ -54,9 +54,11 @@ function checkReviewWorkflow(root, project, errors, warnings, kitDir) {
   const path = project.config.workflowPath;
   const wf = read(join(root, path));
   if (wf == null) return errors.push(`workflow ${path} is missing`);
-  const r = checkWorkflow(wf, { kind: 'review', securityChannel: project.config.securityChannel });
+  const r = checkWorkflow(wf, { kind: 'review', securityChannel: project.config.securityChannel, kitOwner: project.config.kitOwner });
   errors.push(...r.errors);
   warnings.push(...r.warnings);
+  const { ghRead, reply } = project.config.model;
+  if ((r.provider === 'copilot' || r.provider === 'either') && (ghRead || reply)) warnings.push('config.model turns on gh read or the reply command, which the Copilot provider does not offer (they stay on for Claude)');
   const serenaDir = join(root, PROJECT_SUBDIR, 'serena');
   const serenaInput = r.steps.some((s) => /pr-review-kit\/actions\/review@/.test(s) && /^\s+serena:/m.test(s));
   if (existsSync(serenaDir)) errors.push(...checkSerenaConfig(serenaDir));
@@ -64,7 +66,7 @@ function checkReviewWorkflow(root, project, errors, warnings, kitDir) {
   if (!r.kitSha) return;
   if (kitDir === false) warnings.push('kit pin not checked against a kit repository');
   else if (!existsSync(join(kitDir, '.git'))) warnings.push(`kit pin not checked: ${kitDir} is not a git checkout of the kit`);
-  else errors.push(...checkKitPin(r.kitSha, kitDir));
+  else errors.push(...checkKitPin(r.kitSha, kitDir, { provider: r.provider ?? 'claude' }));
 }
 
 // kitDir: a git checkout of pr-review-kit to verify the pin against (default:
@@ -77,6 +79,6 @@ export function validateRepo(root, { workflow, kitDir = KIT_ROOT } = {}) {
   if (workflow) project.config.workflowPath = workflow;
   checkKnowledge(root, project, errors, warnings);
   checkReviewWorkflow(root, project, errors, warnings, kitDir);
-  validateLearnWorkflow(root, project, { errors, warnings });
+  validateLearnWorkflow(root, project, { errors, warnings, kitDir });
   return { errors, warnings };
 }
